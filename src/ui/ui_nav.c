@@ -12,6 +12,8 @@ static lv_obj_t *build(screen_id_t id)
     switch (id) {
     case SCREEN_HOME:     return ui_home_create();
     case SCREEN_SETTINGS: return ui_settings_create();
+    case SCREEN_WIFI:     return ui_wifi_create();
+    case SCREEN_WIFI_PASS: return ui_wifi_pass_create();
     /* Not implemented yet: show a "coming soon" page */
     case SCREEN_LIBRARY:  return ui_placeholder_create("Library", LV_SYMBOL_AUDIO);
     case SCREEN_RADIO:    return ui_placeholder_create("Radio", LV_SYMBOL_WIFI);
@@ -36,9 +38,9 @@ void ui_nav_open(screen_id_t id)
     /* Last argument: delete the old screen once the animation is done (nothing to delete on first open) */
     lv_screen_load_anim(current, id == SCREEN_HOME ? LV_SCR_LOAD_ANIM_FADE_IN : LV_SCR_LOAD_ANIM_MOVE_LEFT, 250, 0,
                         old != NULL);
-    /* Home: knob moves the highlight between menu items (navigate mode).
-     * Other screens: knob edits the focused control, e.g. a slider (edit mode). */
-    lv_group_set_editing(grp, id != SCREEN_HOME);
+    /* Settings: knob edits the focused control, e.g. a slider (edit mode).
+     * Menus and lists (home, Wi-Fi): knob moves the highlight between items (navigate mode). */
+    lv_group_set_editing(grp, id == SCREEN_SETTINGS || id == SCREEN_WIFI_PASS);
 }
 
 void ui_nav_home(void)

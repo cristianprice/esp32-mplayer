@@ -8,7 +8,7 @@ static const char *TAG = "report";
 
 /* Display names, in the same order as report_item_t */
 static const char *names[REPORT_COUNT] = {"PSRAM", "Flash", "LCD", "Backlight", "Touch",
-                                          "Haptics", "SDcard", "Knob", "Battery"};
+                                          "Haptics", "SDcard", "Knob", "Battery", "WiFi"};
 
 /* Latest result text per feature (empty string until the feature reports) */
 static char results[REPORT_COUNT][96];

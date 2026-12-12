@@ -24,5 +24,8 @@ esp_err_t status_init(void);
  * Safe to call from any task (it takes the LVGL lock itself). */
 void status_set_network(net_state_t state, int rssi_dbm);
 
+/* Registers what happens when the user taps the network icon (used to open the Wi-Fi screen). */
+void status_on_network_tap(void (*handler)(void));
+
 /* Last measured battery state; percent is -1 when no battery is detected. */
 int status_battery_percent(void);

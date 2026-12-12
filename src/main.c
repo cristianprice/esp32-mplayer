@@ -8,6 +8,7 @@
 #include "display.h"
 #include "haptics.h"
 #include "knob.h"
+#include "net.h"
 #include "report.h"
 #include "settings.h"
 #include "sdcard.h"
@@ -33,5 +34,6 @@ void app_main(void)
     sdcard_init();
     knob_start();
     ui_init();                                          /* needs display, touch and knob to exist */
+    net_init();                                         /* after the UI so the status icon can show Wi-Fi state */
     report_print_all();
 }

@@ -12,6 +12,8 @@ set(srcs
     ui/ui_nav.c             # screen navigation
     ui/ui_home.c            # radial home menu
     ui/ui_settings.c        # brightness / screen timeout screen
+    ui/ui_wifi.c            # Wi-Fi list and password screens
+    net/net.c               # Wi-Fi station manager
     ui/ui_placeholder.c     # "coming soon" screens
     settings/settings.c     # persistent settings (NVS)
     status/status.c         # network + battery icons
@@ -20,6 +22,6 @@ set(srcs
 # REQUIRES lists the ESP-IDF components these files use; managed components (LVGL, LCD/touch drivers)
 # come from idf_component.yml.
 idf_component_register(SRCS ${srcs}
-                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status
-                       REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_adc
+                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net
+                       REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_adc esp_wifi esp_netif esp_event
                                 esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

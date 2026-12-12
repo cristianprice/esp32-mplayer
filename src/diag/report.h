@@ -7,7 +7,7 @@
 /* One entry per checked feature. Keep in sync with the names table in report.c */
 typedef enum {
     REPORT_PSRAM, REPORT_FLASH, REPORT_LCD, REPORT_BACKLIGHT, REPORT_TOUCH,
-    REPORT_HAPTICS, REPORT_SDCARD, REPORT_KNOB, REPORT_BATTERY,
+    REPORT_HAPTICS, REPORT_SDCARD, REPORT_KNOB, REPORT_BATTERY, REPORT_WIFI,
     REPORT_COUNT
 } report_item_t;
 

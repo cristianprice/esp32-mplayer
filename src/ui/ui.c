@@ -13,6 +13,12 @@
 
 static const char *TAG = "ui";
 
+/* Tapping the Wi-Fi icon in the status bar opens the Wi-Fi screen */
+static void open_wifi(void)
+{
+    ui_nav_open(SCREEN_WIFI);
+}
+
 /* LVGL read callback for the knob. The knob is registered as an "encoder": enc_diff is the number of
  * detents turned since the last read. There is no push button, so the state is always "released". */
 static void knob_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
@@ -79,6 +85,7 @@ esp_err_t ui_init(void)
 
     ui_nav_init(group);
     ui_nav_home();
+    status_on_network_tap(open_wifi);
     status_init();     /* icons on the top layer, below the idle shield */
     idle_init(disp);   /* after the first screen so the wake-up shield sits on LVGL's top layer */
     lvgl_port_unlock();

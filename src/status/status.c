@@ -18,6 +18,8 @@ static const char *TAG = "status";
  * full scale is about 1.1 V. A rough conversion without per-chip calibration (good to maybe +-10 %),
  * enough for a level icon. The divider on the board must bring 4.2 V under this to be readable. */
 #define ADC_FULLSCALE_MV  1100
+/* This chip reports 17-bit ADC readings (SOC_ADC_RTC_MAX_BITWIDTH), so full scale is 2^17-1 */
+#define ADC_MAX_RAW       131071
 #define BAT_EMPTY_MV      3300             /* LiPo ~0 % */
 #define BAT_FULL_MV       4200             /* LiPo 100 % */
 /* Below this battery voltage we assume the pin is floating (nothing connected) and show a USB icon */
@@ -32,6 +34,7 @@ static int battery_mv;
 /* ---- Icons ---- */
 static lv_obj_t *net_icon;
 static lv_obj_t *bat_icon;
+static void (*tap_handler)(void);   /* set by status_on_network_tap */
 static net_state_t net_state = NET_OFF;
 static int net_rssi;
 
@@ -47,7 +50,10 @@ static int read_battery_mv(void)
         }
     if (!n) return -1;
     ESP_LOGI(TAG, "battery ADC raw avg %d", sum / n);   /* for calibrating the divider on real hardware */
-    float pin_mv = (float)sum / n * ADC_FULLSCALE_MV / 4095.0f;   /* 12-bit raw value to pin millivolts */
+    /* A reading stuck at full scale means the pin is above the ADC range (floating or no suitable divider):
+     * it carries no battery information, so report "no battery" instead of a bogus level */
+    if (sum / n > ADC_MAX_RAW * 98 / 100) return -1;
+    float pin_mv = (float)sum / n * ADC_FULLSCALE_MV / ADC_MAX_RAW;   /* raw value to pin millivolts */
     return (int)(pin_mv * BAT_DIVIDER);
 }
 
@@ -97,13 +103,23 @@ static void battery_timer_cb(lv_timer_t *t)
     refresh_battery();
 }
 
+static void net_tap_cb(lv_event_t *e)
+{
+    if (tap_handler) tap_handler();
+}
+
+void status_on_network_tap(void (*handler)(void))
+{
+    tap_handler = handler;
+}
+
 esp_err_t status_init(void)
 {
     /* ADC setup. If it fails the battery icon simply stays on "USB". */
     adc_oneshot_unit_init_cfg_t uc = {.unit_id = BAT_ADC_UNIT};
     esp_err_t e = adc_oneshot_new_unit(&uc, &adc);
     if (e == ESP_OK) {
-        adc_oneshot_chan_cfg_t cc = {.atten = ADC_ATTEN_DB_0, .bitwidth = ADC_BITWIDTH_12};
+        adc_oneshot_chan_cfg_t cc = {.atten = ADC_ATTEN_DB_0, .bitwidth = ADC_BITWIDTH_DEFAULT};
         e = adc_oneshot_config_channel(adc, BAT_ADC_CHANNEL, &cc);
     }
     if (e != ESP_OK) {
@@ -116,6 +132,9 @@ esp_err_t status_init(void)
     lv_obj_t *top = lv_layer_top();
     net_icon = lv_label_create(top);
     lv_obj_align(net_icon, LV_ALIGN_TOP_MID, -34, 8);
+    lv_obj_add_flag(net_icon, LV_OBJ_FLAG_CLICKABLE);   /* tap the Wi-Fi icon to open Wi-Fi settings */
+    lv_obj_set_ext_click_area(net_icon, 16);            /* the glyph is small: enlarge the touch target */
+    lv_obj_add_event_cb(net_icon, net_tap_cb, LV_EVENT_CLICKED, NULL);
     bat_icon = lv_label_create(top);
     lv_obj_align(bat_icon, LV_ALIGN_TOP_MID, 22, 8);
 

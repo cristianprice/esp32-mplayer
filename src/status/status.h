@@ -1,0 +1,28 @@
+#pragma once
+/*
+ * Status bar feature: two small icons at the top of the round screen on every screen:
+ *   - network (Wi-Fi) state with signal strength
+ *   - battery level (or a plug symbol when no battery is detected)
+ * Battery is measured with the ADC; Wi-Fi state is pushed in by the (future) network module.
+ */
+#include <stdbool.h>
+#include "esp_err.h"
+#include "lvgl.h"
+
+/* Wi-Fi states shown by the network icon */
+typedef enum {
+    NET_OFF,            /* Wi-Fi not started: icon dimmed with a cross */
+    NET_DISCONNECTED,   /* started but not connected: icon dimmed */
+    NET_CONNECTED,      /* connected: icon coloured by signal strength */
+} net_state_t;
+
+/* Sets up the battery ADC and creates the icons on LVGL's top layer. Call once with the LVGL lock held,
+ * after the first screen exists. */
+esp_err_t status_init(void);
+
+/* Called by the network module when the Wi-Fi state changes. rssi_dbm is only used when connected.
+ * Safe to call from any task (it takes the LVGL lock itself). */
+void status_set_network(net_state_t state, int rssi_dbm);
+
+/* Last measured battery state; percent is -1 when no battery is detected. */
+int status_battery_percent(void);

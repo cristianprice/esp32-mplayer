@@ -14,6 +14,8 @@ set(srcs
     ui/ui_settings.c        # brightness / screen timeout screen
     ui/ui_wifi.c            # Wi-Fi list and password screens
     ftp/ftp_server.c        # FTP server on the SD card
+    library/library.c       # SD folder listing and media classification
+    ui/ui_library.c         # library browser screen
     ui/ui_ftp.c             # FTP on/off screen
     net/net.c               # Wi-Fi station manager
     ui/ui_placeholder.c     # "coming soon" screens
@@ -24,6 +26,6 @@ set(srcs
 # REQUIRES lists the ESP-IDF components these files use; managed components (LVGL, LCD/touch drivers)
 # come from idf_component.yml.
 idf_component_register(SRCS ${srcs}
-                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp
+                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library
                        REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_adc esp_wifi esp_netif esp_event lwip
                                 esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

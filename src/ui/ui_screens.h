@@ -8,6 +8,9 @@ lv_obj_t *ui_home_create(void);
 /* Brightness arc around the rim plus a "screen off after" roller. */
 lv_obj_t *ui_settings_create(void);
 
+/* Library: browse folders and files on the SD card (no playback yet). */
+lv_obj_t *ui_library_create(void);
+
 /* FTP: on/off switch, the address to connect to, and a security warning. */
 lv_obj_t *ui_ftp_create(void);
 

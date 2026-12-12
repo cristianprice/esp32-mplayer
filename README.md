@@ -3,7 +3,6 @@
 Firmware for the GUITION JC3636F118 "ESP32-S31 1.8 inch Rotary Screen" board: a round-display media
 player and desktop gadget built with PlatformIO, ESP-IDF 6.1.1 (pioarduino platform) and LVGL 9.
 
-
 ## Device capabilities (verified with esptool and bring-up tests)
 
 | Item | Detail |
@@ -18,6 +17,8 @@ player and desktop gadget built with PlatformIO, ESP-IDF 6.1.1 (pioarduino platf
 | Haptics | DRV2605L vibration motor driver |
 | USB-C | Notch down = serial/flash (`/dev/ttyACM0`); notch up = file transfer / USB audio |
 | Power | 5 V, about 1.3 W; battery connector and divider ratio unconfirmed |
+
+No RTC chip is known on the board, so the clock needs Wi-Fi (SNTP) to get the time after every power-up.
 
 Chip quirks: ADC only supports 0 dB attenuation and 17-bit width; PDM RX works only on I2S port 0, which
 the DAC also uses, so mic and DAC cannot run at the same time.

@@ -1,0 +1,86 @@
+/* LVGL start-up and input devices. See ui.h. */
+#include "esp_log.h"
+#include "esp_lvgl_port.h"
+#include "ui.h"
+#include "ui_nav.h"
+#include "idle.h"
+#include "status.h"
+#include "display.h"
+#include "touch.h"
+#include "knob.h"
+#include "haptics.h"
+#include "pins.h"
+
+static const char *TAG = "ui";
+
+/* LVGL read callback for the knob. The knob is registered as an "encoder": enc_diff is the number of
+ * detents turned since the last read. There is no push button, so the state is always "released". */
+static void knob_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    data->enc_diff = knob_take_delta();
+    data->state = LV_INDEV_STATE_RELEASED;
+}
+
+/* Gives a small vibration whenever the screen is touched */
+static void press_feedback_cb(lv_event_t *e)
+{
+    haptics_click();
+}
+
+esp_err_t ui_init(void)
+{
+    /* LVGL port: creates the LVGL task and a tick timer */
+    const lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+    esp_err_t e = lvgl_port_init(&port_cfg);
+    if (e != ESP_OK) return e;
+
+    /* Display: partial rendering with two 360x40-line DMA buffers; the port copies them to the panel.
+     * swap_bytes is needed because the panel expects big-endian RGB565 while LVGL renders little-endian. */
+    const lvgl_port_display_cfg_t disp_cfg = {
+        .io_handle = display_io(),
+        .panel_handle = display_panel(),
+        .buffer_size = LCD_H_RES * 40,
+        .double_buffer = true,
+        .hres = LCD_H_RES,
+        .vres = LCD_V_RES,
+        .monochrome = false,
+        .color_format = LV_COLOR_FORMAT_RGB565,
+        .rotation = {.swap_xy = false, .mirror_x = false, .mirror_y = false},   /* orientation is handled by the panel driver */
+        .flags = {.buff_dma = true, .swap_bytes = true},
+    };
+    lv_display_t *disp = lvgl_port_add_disp(&disp_cfg);
+    if (!disp) {
+        ESP_LOGE(TAG, "lvgl_port_add_disp failed");
+        return ESP_FAIL;
+    }
+
+    /* Touch: the port polls the CST816 handle and feeds LVGL a pointer device */
+    const lvgl_port_touch_cfg_t touch_cfg = {.disp = disp, .handle = touch_handle()};
+    lv_indev_t *touch_indev = lvgl_port_add_touch(&touch_cfg);
+
+    /* All LVGL object calls must hold the port lock because LVGL runs in its own task */
+    lvgl_port_lock(0);
+
+    /* Knob as an encoder input device */
+    lv_indev_t *knob = lv_indev_create();
+    lv_indev_set_type(knob, LV_INDEV_TYPE_ENCODER);
+    lv_indev_set_read_cb(knob, knob_read_cb);
+    lv_indev_set_display(knob, disp);
+
+    /* One focus group shared by knob and touch: knob turns move/edit the focused control,
+     * and tapping a control focuses it. */
+    lv_group_t *group = lv_group_create();
+    lv_group_set_default(group);
+    lv_indev_set_group(knob, group);
+    if (touch_indev) {
+        lv_indev_set_group(touch_indev, group);
+        lv_indev_add_event_cb(touch_indev, press_feedback_cb, LV_EVENT_PRESSED, NULL);
+    }
+
+    ui_nav_init(group);
+    ui_nav_home();
+    status_init();     /* icons on the top layer, below the idle shield */
+    idle_init(disp);   /* after the first screen so the wake-up shield sits on LVGL's top layer */
+    lvgl_port_unlock();
+    return ESP_OK;
+}

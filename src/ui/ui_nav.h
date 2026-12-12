@@ -1,0 +1,23 @@
+#pragma once
+/*
+ * Screen navigation. Screens are created when opened and deleted when left, to keep RAM use low.
+ * The knob has no push button, so navigation relies on touch for selecting and going back.
+ */
+#include "lvgl.h"
+
+/* All screens of the player. Library/Radio/Video/Photos/Clock are placeholders for now. */
+typedef enum {
+    SCREEN_HOME, SCREEN_LIBRARY, SCREEN_RADIO, SCREEN_VIDEO, SCREEN_PHOTOS, SCREEN_CLOCK, SCREEN_SETTINGS
+} screen_id_t;
+
+/* Gives the navigator the shared knob/touch focus group. */
+void ui_nav_init(lv_group_t *group);
+
+/* Builds and shows a screen with a slide animation, then deletes the previous one. */
+void ui_nav_open(screen_id_t id);
+
+/* Shortcut for ui_nav_open(SCREEN_HOME). */
+void ui_nav_home(void);
+
+/* Adds the small round back button (returns to home) at the bottom of a sub-screen. */
+lv_obj_t *ui_nav_add_back_button(lv_obj_t *screen);

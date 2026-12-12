@@ -1,0 +1,67 @@
+/* Screen navigation. See ui_nav.h. */
+#include "ui_nav.h"
+#include "ui_screens.h"
+#include "ui_theme.h"
+
+static lv_group_t *grp;      /* shared knob/touch focus group */
+static lv_obj_t *current;    /* the screen being shown, NULL before the first open */
+
+/* Creates the screen object for an id */
+static lv_obj_t *build(screen_id_t id)
+{
+    switch (id) {
+    case SCREEN_HOME:     return ui_home_create();
+    case SCREEN_SETTINGS: return ui_settings_create();
+    /* Not implemented yet: show a "coming soon" page */
+    case SCREEN_LIBRARY:  return ui_placeholder_create("Library", LV_SYMBOL_AUDIO);
+    case SCREEN_RADIO:    return ui_placeholder_create("Radio", LV_SYMBOL_WIFI);
+    case SCREEN_VIDEO:    return ui_placeholder_create("Video", LV_SYMBOL_VIDEO);
+    case SCREEN_PHOTOS:   return ui_placeholder_create("Photos", LV_SYMBOL_IMAGE);
+    case SCREEN_CLOCK:    return ui_placeholder_create("Clock", LV_SYMBOL_BELL);
+    }
+    return NULL;
+}
+
+void ui_nav_init(lv_group_t *group)
+{
+    grp = group;
+}
+
+void ui_nav_open(screen_id_t id)
+{
+    /* Drop the old screen's controls from the focus group before building the new ones */
+    lv_group_remove_all_objs(grp);
+    lv_obj_t *old = current;
+    current = build(id);
+    /* Last argument: delete the old screen once the animation is done (nothing to delete on first open) */
+    lv_screen_load_anim(current, id == SCREEN_HOME ? LV_SCR_LOAD_ANIM_FADE_IN : LV_SCR_LOAD_ANIM_MOVE_LEFT, 250, 0,
+                        old != NULL);
+    /* Home: knob moves the highlight between menu items (navigate mode).
+     * Other screens: knob edits the focused control, e.g. a slider (edit mode). */
+    lv_group_set_editing(grp, id != SCREEN_HOME);
+}
+
+void ui_nav_home(void)
+{
+    ui_nav_open(SCREEN_HOME);
+}
+
+static void back_cb(lv_event_t *e)
+{
+    ui_nav_home();
+}
+
+lv_obj_t *ui_nav_add_back_button(lv_obj_t *screen)
+{
+    /* Placed near the bottom centre, where the round display still has width for it */
+    lv_obj_t *b = lv_button_create(screen);
+    lv_obj_set_size(b, 56, 40);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    theme_button(b);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, LV_SYMBOL_LEFT);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, back_cb, LV_EVENT_CLICKED, NULL);
+    return b;
+}

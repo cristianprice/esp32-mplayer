@@ -11,6 +11,9 @@ lv_obj_t *ui_settings_create(void);
 /* Library: browse folders and files on the SD card (no playback yet). */
 lv_obj_t *ui_library_create(void);
 
+/* Clock: digital time and date (synced over Wi-Fi) with a seconds arc. */
+lv_obj_t *ui_clock_create(void);
+
 /* FTP: on/off switch, the address to connect to, and a security warning. */
 lv_obj_t *ui_ftp_create(void);
 

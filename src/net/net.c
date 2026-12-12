@@ -10,6 +10,7 @@
 #include "net.h"
 #include "status.h"
 #include "report.h"
+#include "clock.h"
 
 static const char *TAG = "net";
 
@@ -75,6 +76,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ESP_LOGI(TAG, "connected to '%s', ip %s", ssid_now, ip_now);
         report_set(REPORT_WIFI, "connected to '%s' %s", ssid_now, ip_now);
         update_icon();
+        clock_sync_start();   /* fetch the time now that the internet is reachable */
     }
 }
 

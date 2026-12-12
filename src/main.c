@@ -14,6 +14,7 @@
 #include "sdcard.h"
 #include "touch.h"
 #include "ui.h"
+#include "clock.h"
 
 void app_main(void)
 {
@@ -33,6 +34,7 @@ void app_main(void)
     haptics_init();
     sdcard_init();
     knob_start();
+    clock_init();                                       /* time zone for the clock screen */
     ui_init();                                          /* needs display, touch and knob to exist */
     net_init();                                         /* after the UI so the status icon can show Wi-Fi state */
     report_print_all();

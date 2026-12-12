@@ -1,0 +1,57 @@
+# ESP32-S31 Media Player (GUITION JC3636F118)
+
+Firmware for the GUITION JC3636F118 "ESP32-S31 1.8 inch Rotary Screen" board: a round-display media
+player and desktop gadget built with PlatformIO, ESP-IDF 6.1.1 (pioarduino platform) and LVGL 9.
+
+
+## Device capabilities (verified with esptool and bring-up tests)
+
+| Item | Detail |
+|---|---|
+| MCU | ESP32-S31NRV16, dual core up to 320 MHz, Wi-Fi 6, Bluetooth 5.4 (Classic + BLE) |
+| Memory | 512 KB HP SRAM, 32 KB LP SRAM, 8 MB PSRAM, 16 MB flash |
+| Display | 1.8" round-look IPS, 360x360, ST77916 over QSPI, RGB565 |
+| Touch | CST816 capacitive (I2C) |
+| Input | Rotary knob (one pulse per detent, no push button) |
+| Storage | TF card slot, 4-bit SDMMC |
+| Audio | PCM5100A DAC (I2S), PDM microphone |
+| Haptics | DRV2605L vibration motor driver |
+| USB-C | Notch down = serial/flash (`/dev/ttyACM0`); notch up = file transfer / USB audio |
+| Power | 5 V, about 1.3 W; battery connector and divider ratio unconfirmed |
+
+Chip quirks: ADC only supports 0 dB attenuation and 17-bit width; PDM RX works only on I2S port 0, which
+the DAC also uses, so mic and DAC cannot run at the same time.
+
+## Implemented features
+
+- **UI**: LVGL 9 on the round display, touch and knob share one focus group; orange-on-black theme with
+  border-only buttons (selected item filled orange with a black icon).
+- **Home menu**: radial ring of 8 entries (Library, Radio, Video, Photos, Clock, Wi-Fi, FTP, Settings).
+- **Settings**: brightness arc, screen-off timeout, free/total space of the SD card.
+- **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
+- **Status bar**: Wi-Fi and battery/USB icons; tapping the Wi-Fi icon opens the Wi-Fi screen.
+- **Wi-Fi**: scan, select network, on-screen keyboard for the password, credentials saved, auto-reconnect.
+- **FTP server**: anonymous read/write on the SD card (passive and active modes), switched on/off from the
+  FTP screen (off by default).
+- **Library browser**: browse SD folders and files (no playback yet).
+- **Clock**: digital time and date with a seconds arc; time set via SNTP (time zone EET/EEST) once Wi-Fi
+  is connected.
+- **Haptics**: DRV2605L driver.
+
+## Planned
+
+Photo frame, timer (haptic + sound), AVI/MJPEG video, power management profiles, audio engine
+(MP3/OGG/WAV/FLAC/AAC/Opus, knob as volume), internet radio, spectrum visualiser, Bluetooth A2DP,
+USB audio.
+
+## Build and flash
+
+```
+pio run                                        # incremental build
+pio run -t upload --upload-port /dev/ttyACM0   # flash (USB-C notch down)
+```
+
+## Source layout
+
+One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
+`settings`, `power`, `status`, `net`, `ftp`, `library`, `clock`, `ui`, `diag`.

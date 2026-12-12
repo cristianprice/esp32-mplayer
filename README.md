@@ -36,11 +36,13 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Library browser**: browse SD folders and files (no playback yet).
 - **Clock**: digital time and date with a seconds arc; time set via SNTP (time zone EET/EEST) once Wi-Fi
   is connected.
+- **Photo frame**: slideshow of the JPEG files in `/pic` on the SD card (6 s per photo, tap for next;
+  baseline JPEG only, decoded by LVGL's TJpgDec).
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-Photo frame, timer (haptic + sound), AVI/MJPEG video, power management profiles, audio engine
+Timer (haptic + sound), AVI/MJPEG video, power management profiles, audio engine
 (MP3/OGG/WAV/FLAC/AAC/Opus, knob as volume), internet radio, spectrum visualiser, Bluetooth A2DP,
 USB audio.
 

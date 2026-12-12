@@ -17,6 +17,7 @@ set(srcs
     library/library.c       # SD folder listing and media classification
     ui/ui_library.c         # library browser screen
     clock/clock.c           # time zone + SNTP
+    ui/ui_photos.c          # photo frame screen
     ui/ui_clock.c           # clock screen
     ui/ui_ftp.c             # FTP on/off screen
     net/net.c               # Wi-Fi station manager

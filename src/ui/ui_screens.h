@@ -2,11 +2,14 @@
 /* Screen constructors used by ui_nav.c. Each returns a new, not yet loaded LVGL screen object. */
 #include "lvgl.h"
 
-/* Radial menu: seven round buttons arranged on a circle around the screen centre. */
+/* Radial menu: eight round buttons arranged on a circle around the screen centre. */
 lv_obj_t *ui_home_create(void);
 
 /* Brightness arc around the rim plus a "screen off after" roller. */
 lv_obj_t *ui_settings_create(void);
+
+/* FTP: on/off switch, the address to connect to, and a security warning. */
+lv_obj_t *ui_ftp_create(void);
 
 /* Wi-Fi: status line, rescan button and the list of networks found. Tapping a network opens the password page. */
 lv_obj_t *ui_wifi_create(void);

@@ -5,7 +5,7 @@
 #include "ui_theme.h"
 
 #define MENU_RADIUS 112   /* distance from screen centre to each button centre, px */
-#define MENU_BTN    72    /* button diameter, px; 112 + 36 = 148 px fits inside the 180 px screen radius */
+#define MENU_BTN    68    /* button diameter, px; 7 buttons fit the ring, and 112 + 34 = 146 px stays inside the 180 px screen radius */
 
 /* Menu entries in clockwise order starting at the top */
 static const struct {
@@ -14,10 +14,11 @@ static const struct {
     screen_id_t id;
 } items[] = {
     {LV_SYMBOL_AUDIO, "Library", SCREEN_LIBRARY},
-    {LV_SYMBOL_WIFI, "Radio", SCREEN_RADIO},
+    {LV_SYMBOL_VOLUME_MAX, "Radio", SCREEN_RADIO},   /* not the Wi-Fi glyph: that one belongs to the Wi-Fi entry */
     {LV_SYMBOL_VIDEO, "Video", SCREEN_VIDEO},
     {LV_SYMBOL_IMAGE, "Photos", SCREEN_PHOTOS},
     {LV_SYMBOL_BELL, "Clock", SCREEN_CLOCK},
+    {LV_SYMBOL_WIFI, "Wi-Fi", SCREEN_WIFI},
     {LV_SYMBOL_SETTINGS, "Settings", SCREEN_SETTINGS},
 };
 #define N_ITEMS (sizeof(items) / sizeof(items[0]))

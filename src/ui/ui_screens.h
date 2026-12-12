@@ -2,7 +2,7 @@
 /* Screen constructors used by ui_nav.c. Each returns a new, not yet loaded LVGL screen object. */
 #include "lvgl.h"
 
-/* Radial menu: six round buttons arranged on a circle around the screen centre. */
+/* Radial menu: seven round buttons arranged on a circle around the screen centre. */
 lv_obj_t *ui_home_create(void);
 
 /* Brightness arc around the rim plus a "screen off after" roller. */

@@ -36,7 +36,8 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Library browser**: browse SD folders and files (no playback yet).
 - **Clock**: digital time and date with a seconds arc; time set via SNTP (time zone EET/EEST) once Wi-Fi
   is connected.
-- **Photo frame**: slideshow of the JPEG files in `/pic` on the SD card (6 s per photo, tap for next;
+- **Photos**: list of the JPEG files in `/pic` on the SD card; pick one to view it (prev/next buttons, tap
+  for next) or start a slideshow (6 s per photo;
   decoded with esp_jpeg, large photos are downscaled while decoding; JPEG only).
 - **Haptics**: DRV2605L driver.
 

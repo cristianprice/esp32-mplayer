@@ -11,8 +11,11 @@ lv_obj_t *ui_settings_create(void);
 /* Library: browse folders and files on the SD card (no playback yet). */
 lv_obj_t *ui_library_create(void);
 
-/* Photo frame: slideshow of the JPEG files in /pic on the SD card; tap for the next photo. */
+/* Photos: list of the JPEG files in /pic on the SD card, plus a "Slideshow" entry. */
 lv_obj_t *ui_photos_create(void);
+
+/* Full-screen photo chosen in the list (or a slideshow), with previous/next buttons. */
+lv_obj_t *ui_photo_view_create(void);
 
 /* Clock: digital time and date (synced over Wi-Fi) with a seconds arc. */
 lv_obj_t *ui_clock_create(void);

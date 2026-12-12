@@ -20,6 +20,7 @@ static lv_obj_t *build(screen_id_t id)
     case SCREEN_RADIO:    return ui_placeholder_create("Radio", LV_SYMBOL_VOLUME_MAX);
     case SCREEN_VIDEO:    return ui_placeholder_create("Video", LV_SYMBOL_VIDEO);
     case SCREEN_PHOTOS:   return ui_photos_create();
+    case SCREEN_PHOTO_VIEW: return ui_photo_view_create();
     case SCREEN_CLOCK:    return ui_clock_create();
     }
     return NULL;
@@ -51,10 +52,15 @@ void ui_nav_home(void)
 
 static void back_cb(lv_event_t *e)
 {
-    ui_nav_home();
+    ui_nav_open((screen_id_t)(intptr_t)lv_event_get_user_data(e));
 }
 
 lv_obj_t *ui_nav_add_back_button(lv_obj_t *screen)
+{
+    return ui_nav_add_back_button_to(screen, SCREEN_HOME);
+}
+
+lv_obj_t *ui_nav_add_back_button_to(lv_obj_t *screen, screen_id_t target)
 {
     /* Placed near the bottom centre, where the round display still has width for it */
     lv_obj_t *b = lv_button_create(screen);
@@ -65,6 +71,6 @@ lv_obj_t *ui_nav_add_back_button(lv_obj_t *screen)
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, LV_SYMBOL_LEFT);
     lv_obj_center(l);
-    lv_obj_add_event_cb(b, back_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(b, back_cb, LV_EVENT_CLICKED, (void *)(intptr_t)target);
     return b;
 }

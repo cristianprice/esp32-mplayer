@@ -1,0 +1,58 @@
+/* NVS-backed settings. See settings.h. */
+#include "nvs.h"
+#include "nvs_flash.h"
+#include "settings.h"
+
+#define NS "player"   /* NVS namespace for all player settings */
+
+/* Defaults, used when nothing is stored yet */
+static settings_t cur = {.brightness = 80, .screen_timeout_s = 60};
+
+/* Writes one 32-bit value and commits it so it survives a reset. Errors are ignored on purpose:
+ * a failed save must not break the UI, the value just reverts on next boot. */
+static void save_u32(const char *key, uint32_t v)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u32(h, key, v);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+esp_err_t settings_init(void)
+{
+    esp_err_t e = nvs_flash_init();
+    /* Full or newer-format partition: erase and start clean (settings fall back to defaults) */
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        e = nvs_flash_init();
+    }
+    if (e != ESP_OK) return e;
+
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
+        uint32_t v;
+        /* Range checks guard against corrupted or out-of-date stored values */
+        if (nvs_get_u32(h, "bright", &v) == ESP_OK && v >= 5 && v <= 100) cur.brightness = v;
+        if (nvs_get_u32(h, "timeout", &v) == ESP_OK && v <= 3600) cur.screen_timeout_s = v;
+        nvs_close(h);
+    }
+    return ESP_OK;
+}
+
+const settings_t *settings_get(void)
+{
+    return &cur;
+}
+
+void settings_set_brightness(uint8_t percent)
+{
+    cur.brightness = percent;
+    save_u32("bright", percent);
+}
+
+void settings_set_screen_timeout(uint16_t seconds)
+{
+    cur.screen_timeout_s = seconds;
+    save_u32("timeout", seconds);
+}

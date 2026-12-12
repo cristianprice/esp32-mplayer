@@ -1,0 +1,22 @@
+#pragma once
+/*
+ * Persistent user settings, stored in NVS (flash key-value storage) under the "player" namespace.
+ * Values survive power cycles. More settings (Wi-Fi, FTP, ...) will be added here later.
+ */
+#include <stdint.h>
+#include "esp_err.h"
+
+typedef struct {
+    uint8_t brightness;          /* backlight, 5..100 percent */
+    uint16_t screen_timeout_s;   /* inactivity time before the screen dims/turns off, seconds; 0 = never */
+} settings_t;
+
+/* Initialises NVS (erasing it if its format is outdated) and loads the saved values over the defaults. */
+esp_err_t settings_init(void);
+
+/* Current settings. The pointer stays valid for the whole run. */
+const settings_t *settings_get(void);
+
+/* Update a value in RAM and save it to flash. */
+void settings_set_brightness(uint8_t percent);
+void settings_set_screen_timeout(uint16_t seconds);

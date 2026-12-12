@@ -37,7 +37,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Clock**: digital time and date with a seconds arc; time set via SNTP (time zone EET/EEST) once Wi-Fi
   is connected.
 - **Photo frame**: slideshow of the JPEG files in `/pic` on the SD card (6 s per photo, tap for next;
-  baseline JPEG only, decoded by LVGL's TJpgDec).
+  decoded with esp_jpeg, large photos are downscaled while decoding; JPEG only).
 - **Haptics**: DRV2605L driver.
 
 ## Planned

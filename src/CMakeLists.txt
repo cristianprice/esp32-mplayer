@@ -31,4 +31,4 @@ set(srcs
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock
                        REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_adc esp_wifi esp_netif esp_event lwip esp_netif
-                                esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)
+                                esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

@@ -3,7 +3,6 @@
 Firmware for the GUITION JC3636F118 "ESP32-S31 1.8 inch Rotary Screen" board: a round-display media
 player and desktop gadget built with PlatformIO, ESP-IDF 6.1.1 (pioarduino platform) and LVGL 9.
 
-
 ## Device capabilities (verified with esptool and bring-up tests)
 
 | Item | Detail |

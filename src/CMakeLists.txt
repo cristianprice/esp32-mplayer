@@ -1,0 +1,25 @@
+# Source list for the single "main" component. One group per feature; keep each feature in its own directory.
+set(srcs
+    main.c
+    bus/i2c_bus.c           # shared I2C bus (touch + haptics)
+    diag/report.c           # hardware bring-up report
+    display/display.c       # backlight + ST77916 LCD
+    touch/touch.c           # CST816 touch
+    haptics/haptics.c       # DRV2605L vibration driver
+    storage/sdcard.c        # TF card, 4-bit SDMMC
+    input/knob.c            # rotary knob
+    ui/ui.c                 # LVGL start-up and input devices
+    ui/ui_nav.c             # screen navigation
+    ui/ui_home.c            # radial home menu
+    ui/ui_settings.c        # brightness / screen timeout screen
+    ui/ui_placeholder.c     # "coming soon" screens
+    settings/settings.c     # persistent settings (NVS)
+    status/status.c         # network + battery icons
+    power/idle.c)           # dim / screen-off on inactivity
+
+# REQUIRES lists the ESP-IDF components these files use; managed components (LVGL, LCD/touch drivers)
+# come from idf_component.yml.
+idf_component_register(SRCS ${srcs}
+                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status
+                       REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_adc
+                                esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

@@ -12,9 +12,9 @@ esp_err_t touch_init(void)
 {
     esp_err_t e = i2c_bus_init();
     if (e == ESP_OK) {
-        /* Mirror both axes to match the panel orientation set in display_init() */
+        /* Touch is not mirrored: with the panel mirrored in display_init(), mirroring touch too made taps land 180 degrees off */
         esp_lcd_touch_config_t tc = {.x_max = LCD_H_RES, .y_max = LCD_V_RES, .rst_gpio_num = PIN_TP_RST,
-                                     .int_gpio_num = PIN_TP_INT, .flags = {.mirror_x = 1, .mirror_y = 1}};
+                                     .int_gpio_num = PIN_TP_INT, .flags = {.mirror_x = 0, .mirror_y = 0}};
         esp_lcd_panel_io_handle_t io = NULL;
         esp_lcd_panel_io_i2c_config_t cfg = ESP_LCD_TOUCH_IO_I2C_CST816S_CONFIG();   /* default I2C address of the chip */
         e = esp_lcd_new_panel_io_i2c(i2c_bus_get(), &cfg, &io);

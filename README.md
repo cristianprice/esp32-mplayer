@@ -34,7 +34,10 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Wi-Fi**: scan, select network, on-screen keyboard for the password, credentials saved, auto-reconnect.
 - **FTP server**: anonymous read/write on the SD card (passive and active modes), switched on/off from the
   FTP screen (off by default).
-- **Library browser**: browse SD folders and files (no playback yet).
+- **Library and MP3 playback**: browse the SD card and tap an MP3 to play it through the onboard DAC.
+  Now Playing shows embedded JPEG or PNG cover art behind the pause, resume, and stop controls.
+  During playback the knob adjusts volume and wakes the screen if needed. Connect headphones at a low
+  volume before starting playback.
 - **Clock**: digital time and date with a seconds arc; time set via SNTP (time zone EET/EEST) once Wi-Fi
   is connected.
 - **Photos**: list of the JPEG files in `/pic` on the SD card; pick one to view it (prev/next buttons, tap
@@ -44,8 +47,8 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 ## Planned
 
-Timer (haptic + sound), AVI/MJPEG video, power management profiles, audio engine
-(MP3/OGG/WAV/FLAC/AAC/Opus, knob as volume), internet radio, spectrum visualiser, Bluetooth A2DP,
+Timer (haptic + sound), AVI/MJPEG video, power management profiles, playback queue and more audio formats
+(OGG/WAV/FLAC/AAC/Opus), internet radio, spectrum visualiser, Bluetooth A2DP,
 USB audio.
 
 ## Build and flash
@@ -58,4 +61,4 @@ pio run -t upload --upload-port /dev/ttyACM0   # flash (USB-C notch down)
 ## Source layout
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
-`settings`, `power`, `status`, `net`, `ftp`, `library`, `clock`, `ui`, `diag`.
+`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `clock`, `ui`, `diag`.

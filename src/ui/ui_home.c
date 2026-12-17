@@ -4,8 +4,8 @@
 #include "ui_nav.h"
 #include "ui_theme.h"
 
-#define MENU_RADIUS 112   /* distance from screen centre to each button centre, px */
-#define MENU_BTN    68    /* button diameter, px; 9 buttons fit the ring (76 px apart), and 112 + 34 = 146 px stays inside the 180 px screen radius */
+#define MENU_RADIUS 116   /* distance from screen centre to each button centre, px */
+#define MENU_BTN    62    /* button diameter, px; 10 buttons fit the ring (73 px apart), and 116 + 31 = 147 px stays inside the 180 px screen radius */
 
 /* Menu entries in clockwise order starting at the top */
 static const struct {
@@ -21,6 +21,7 @@ static const struct {
     {LV_SYMBOL_REFRESH, "Timer", SCREEN_TIMER},   /* LVGL has no hourglass glyph; the circular arrow stands in */
     {LV_SYMBOL_WIFI, "Wi-Fi", SCREEN_WIFI},
     {LV_SYMBOL_UPLOAD, "FTP", SCREEN_FTP},
+    {LV_SYMBOL_BLUETOOTH, "Bluetooth", SCREEN_BT},
     {LV_SYMBOL_SETTINGS, "Settings", SCREEN_SETTINGS},
 };
 #define N_ITEMS (sizeof(items) / sizeof(items[0]))

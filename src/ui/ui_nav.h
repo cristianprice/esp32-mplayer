@@ -15,7 +15,8 @@ typedef enum {
     SCREEN_PLAYER,
     SCREEN_TIMER,       /* countdown timer */
     SCREEN_VIDEO_PLAY,  /* full-screen video, opened from SCREEN_VIDEO or the Library */
-    SCREEN_RADIO_PLAY   /* the station chosen in SCREEN_RADIO: title, status, play/stop */
+    SCREEN_RADIO_PLAY,  /* the station chosen in SCREEN_RADIO: title, status, play/stop */
+    SCREEN_BT           /* Bluetooth speaker on/off, connected phone, its track and remote controls */
 } screen_id_t;
 
 /* Gives the navigator the shared knob/touch focus group. */

@@ -38,6 +38,8 @@ lv_obj_t *ui_clock_create(void);
 /* Internet radio: station list from radio.json, and the player for the station picked there. */
 lv_obj_t *ui_radio_create(void);
 lv_obj_t *ui_radio_play_create(void);
+/* Bluetooth speaker: on/off, connection status, the phone's track and prev/play/next. */
+lv_obj_t *ui_bt_create(void);
 
 /* FTP: on/off switch, the address to connect to, and a security warning. */
 lv_obj_t *ui_ftp_create(void);

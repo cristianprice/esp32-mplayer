@@ -1,3 +1,12 @@
+/*
+ * Now Playing screen: title of the current track, its position in the folder queue, play state and
+ * elapsed time, and previous / play-pause / stop / next buttons. The embedded cover image (if any) is
+ * shown dimmed behind everything.
+ *
+ * The audio engine plays on its own task and may move to another track at any time (auto-advance),
+ * so this screen keeps no track state of its own: a 150 ms LVGL timer polls the engine and redraws
+ * whatever changed.
+ */
 #include <string.h>
 #include "audio.h"
 #include "audio_art.h"
@@ -7,49 +16,60 @@
 #include "ui_theme.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
+#define PATH_BYTES 352   /* matches the longest path the audio engine accepts */
+
+/* Widgets and last drawn values of one Now Playing screen; freed when the screen is deleted */
 typedef struct {
+    lv_obj_t *title;
+    lv_obj_t *position;           /* "3 / 12" in the folder queue */
     lv_obj_t *status;
-    lv_obj_t *toggle;
+    lv_obj_t *previous;
+    lv_obj_t *toggle;             /* play / pause */
     lv_obj_t *stop;
-    lv_obj_t *background;
+    lv_obj_t *next;
+    lv_obj_t *background;         /* cover art */
     lv_timer_t *timer;
-    const audio_art_t *art;
-    lv_image_dsc_t image;
+    const audio_art_t *art;       /* cover currently shown, a reference held from audio_art_acquire() */
+    lv_image_dsc_t image;         /* LVGL descriptor pointing at art->pixels */
+    /* Last values drawn, so the timer only touches widgets that changed. Start invalid to force a draw. */
     unsigned track_id;
     unsigned seconds;
     audio_state_t state;
+    int index, count;
 } player_view_t;
-
-static char track_path[352];
-static unsigned track_id;
 
 bool ui_player_has_track(void)
 {
-    return track_path[0] != '\0';
+    return audio_track(NULL, 0) != 0;
 }
 
 esp_err_t ui_player_open(const char *path)
 {
+    /* Re-opening the track that is already playing (or paused) just shows it, without a restart */
+    char current[PATH_BYTES];
+    audio_track(current, sizeof(current));
     audio_state_t state = audio_state();
-    if (strcmp(track_path, path) || (state != AUDIO_PLAYING && state != AUDIO_PAUSED && state != AUDIO_LOADING)) {
-        esp_err_t err = audio_play(path, &track_id);
+    bool active = state == AUDIO_PLAYING || state == AUDIO_PAUSED || state == AUDIO_LOADING;
+    if (strcmp(current, path) || !active) {
+        esp_err_t err = audio_play(path);
         if (err != ESP_OK) return err;
-        strlcpy(track_path, path, sizeof(track_path));
     }
     ui_nav_open(SCREEN_PLAYER);
     return ESP_OK;
 }
 
+/* Play/pause button. When nothing is playing (stopped, finished, error) it plays the last track again. */
 static void toggle_cb(lv_event_t *event)
 {
-    player_view_t *view = lv_event_get_user_data(event);
     switch (audio_state()) {
     case AUDIO_PLAYING: audio_pause(true); break;
     case AUDIO_PAUSED: audio_pause(false); break;
     case AUDIO_LOADING: break;
-    default:
-        if (audio_play(track_path, &track_id) == ESP_OK) view->track_id = track_id;
+    default: {
+        char path[PATH_BYTES];
+        if (audio_track(path, sizeof(path))) audio_play(path);
         break;
+    }
     }
 }
 
@@ -58,20 +78,34 @@ static void stop_cb(lv_event_t *event)
     audio_stop();
 }
 
+static void previous_cb(lv_event_t *event)
+{
+    audio_previous();
+}
+
+static void next_cb(lv_event_t *event)
+{
+    audio_next();
+}
+
+/* Detaches the cover from the image widget and gives the reference back to the art module */
 static void release_art(player_view_t *view)
 {
     if (!view->art) return;
     lv_image_set_src(view->background, NULL);
+    /* LVGL caches decoded images by descriptor address; drop the entry before the pixels are freed */
     lv_image_cache_drop(&view->image);
     audio_art_release(view->art);
     view->art = NULL;
 }
 
+/* Shows the cover of the current track, or hides the background if it has none (yet). The cover is
+ * decoded by the audio task when the track opens, so it can appear a moment after the title. */
 static void refresh_art(player_view_t *view)
 {
     const audio_art_t *art = audio_art_acquire(view->track_id);
     if (art == view->art) {
-        audio_art_release(art);
+        audio_art_release(art);   /* already shown: drop the extra reference just taken */
         return;
     }
     release_art(view);
@@ -92,10 +126,40 @@ static void refresh_art(player_view_t *view)
     lv_obj_remove_flag(view->background, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Enables or disables a button (disabled buttons are skipped by the knob and ignore taps) */
+static void set_enabled(lv_obj_t *button, bool enabled)
+{
+    if (enabled) lv_obj_remove_state(button, LV_STATE_DISABLED);
+    else lv_obj_add_state(button, LV_STATE_DISABLED);
+}
+
+/* Shows the file name (without folder) of the current track */
+static void refresh_title(player_view_t *view)
+{
+    char path[PATH_BYTES];
+    view->track_id = audio_track(path, sizeof(path));
+    const char *name = strrchr(path, '/');
+    lv_label_set_text(view->title, name ? name + 1 : path);
+}
+
+/* Timer callback: brings every widget in line with the audio engine */
 static void refresh(lv_timer_t *timer)
 {
     player_view_t *view = lv_timer_get_user_data(timer);
+
+    /* A new id means a new track started (auto-advance, next/previous, or a pick in the Library) */
+    if (audio_track(NULL, 0) != view->track_id) refresh_title(view);
     refresh_art(view);
+
+    int index, count;
+    audio_queue_position(&index, &count);
+    if (index != view->index || count != view->count) {
+        view->index = index;
+        view->count = count;
+        if (count > 1) lv_label_set_text_fmt(view->position, "%d / %d", index + 1, count);
+        else lv_label_set_text(view->position, "");
+    }
+
     audio_state_t state = audio_state();
     unsigned seconds = audio_elapsed_seconds();
     if (state == view->state && seconds == view->seconds) return;
@@ -110,17 +174,19 @@ static void refresh(lv_timer_t *timer)
     case AUDIO_PLAYING: status = "Playing"; break;
     case AUDIO_PAUSED: status = "Paused"; break;
     case AUDIO_FINISHED: status = "Finished"; break;
-    case AUDIO_ERROR: status = "Could not play MP3"; break;
+    case AUDIO_ERROR: status = "Could not play"; break;
     default: break;
     }
     lv_label_set_text_fmt(view->status, "%s  %u:%02u", status, seconds / 60, seconds % 60);
     lv_label_set_text(lv_obj_get_child(view->toggle, 0), playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
-    if (loading) lv_obj_add_state(view->toggle, LV_STATE_DISABLED);
-    else lv_obj_remove_state(view->toggle, LV_STATE_DISABLED);
-    if (active) lv_obj_remove_state(view->stop, LV_STATE_DISABLED);
-    else lv_obj_add_state(view->stop, LV_STATE_DISABLED);
+    set_enabled(view->toggle, !loading);
+    set_enabled(view->stop, active);
+    /* "Previous" always works (it restarts the first track); "next" only if there is a next track */
+    set_enabled(view->previous, count > 0);
+    set_enabled(view->next, index + 1 < count);
 }
 
+/* Screen deleted: stop the timer and free the view together with its cover reference */
 static void deleted_cb(lv_event_t *event)
 {
     player_view_t *view = lv_event_get_user_data(event);
@@ -129,11 +195,12 @@ static void deleted_cb(lv_event_t *event)
     lv_free(view);
 }
 
+/* Creates one round control button with a symbol, centred x pixels from the middle of the row */
 static lv_obj_t *control(lv_obj_t *scr, const char *symbol, int x, lv_event_cb_t cb, player_view_t *view)
 {
     lv_obj_t *button = lv_button_create(scr);
     theme_button(button);
-    lv_obj_set_size(button, 66, 48);
+    lv_obj_set_size(button, 56, 48);
     lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
     lv_obj_align(button, LV_ALIGN_CENTER, x, 66);
     lv_obj_t *label = lv_label_create(button);
@@ -150,6 +217,7 @@ lv_obj_t *ui_player_create(void)
     theme_screen(scr);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
 
+    /* Cover art fills the screen behind the controls, darkened so the orange text stays readable */
     lv_obj_t *background = lv_image_create(scr);
     lv_obj_set_size(background, LCD_H_RES, LCD_V_RES);
     lv_obj_center(background);
@@ -161,22 +229,36 @@ lv_obj_t *ui_player_create(void)
 
     lv_obj_t *heading = lv_label_create(scr);
     lv_label_set_text(heading, LV_SYMBOL_AUDIO "  Now Playing");
-    lv_obj_align(heading, LV_ALIGN_CENTER, 0, -88);
-    lv_obj_t *title = lv_label_create(scr);
-    lv_obj_set_width(title, 230);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-    const char *name = strrchr(track_path, '/');
-    lv_label_set_text(title, name ? name + 1 : track_path);
-    lv_obj_align(title, LV_ALIGN_CENTER, 0, -40);
+    lv_obj_align(heading, LV_ALIGN_CENTER, 0, -100);
 
     player_view_t *view = lv_malloc(sizeof(*view));
     if (!view) return scr;
-    *view = (player_view_t){.seconds = (unsigned)-1, .background = background, .track_id = track_id};
+    *view = (player_view_t){
+        .background = background, .seconds = (unsigned)-1, .state = (audio_state_t)-1, .index = -1, .count = -1,
+    };
+
+    view->position = lv_label_create(scr);
+    lv_obj_set_style_text_color(view->position, THEME_DIM, 0);
+    lv_label_set_text(view->position, "");
+    lv_obj_align(view->position, LV_ALIGN_CENTER, 0, -72);
+
+    /* Long names are cut with "..." to stay inside the round screen */
+    view->title = lv_label_create(scr);
+    lv_obj_set_width(view->title, 230);
+    lv_obj_set_style_text_align(view->title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(view->title, LV_LABEL_LONG_DOT);
+    lv_obj_align(view->title, LV_ALIGN_CENTER, 0, -40);
+    refresh_title(view);
+
     view->status = lv_label_create(scr);
     lv_obj_align(view->status, LV_ALIGN_CENTER, 0, 7);
-    view->toggle = control(scr, LV_SYMBOL_PLAY, -43, toggle_cb, view);
-    view->stop = control(scr, LV_SYMBOL_STOP, 43, stop_cb, view);
+
+    /* Four buttons in a row; the row (x -124..124) fits inside the circle at this height */
+    view->previous = control(scr, LV_SYMBOL_PREV, -96, previous_cb, view);
+    view->toggle = control(scr, LV_SYMBOL_PLAY, -32, toggle_cb, view);
+    view->stop = control(scr, LV_SYMBOL_STOP, 32, stop_cb, view);
+    view->next = control(scr, LV_SYMBOL_NEXT, 96, next_cb, view);
+
     view->timer = lv_timer_create(refresh, 150, view);
     lv_obj_add_event_cb(scr, deleted_cb, LV_EVENT_DELETE, view);
     if (view->timer) refresh(view->timer);

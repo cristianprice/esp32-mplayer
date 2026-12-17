@@ -54,12 +54,11 @@ static void entry_cb(lv_event_t *e)
         size_t len = strlen(cur);
         snprintf(cur + len, sizeof(cur) - len, "/%s", entries[idx].name);
         populate();
-    } else if (audio_is_mp3(entries[idx].name)) {
+    } else if (audio_is_supported(entries[idx].name)) {
+        /* Playable audio: start it (the rest of this folder is queued after it) and show Now Playing */
         char path[sizeof(cur) + sizeof(entries[idx].name)];
         snprintf(path, sizeof(path), "%s/%s", cur, entries[idx].name);
         if (ui_player_open(path) != ESP_OK) lv_label_set_text(path_label, "Audio unavailable");
-    } else if (entries[idx].type == MEDIA_AUDIO) {
-        lv_label_set_text(path_label, "Only MP3 playback is supported");
     } else {
         lv_label_set_text_fmt(path_label, "%s\n%lu KB", entries[idx].name, (unsigned long)(entries[idx].size / 1024));
     }
@@ -112,6 +111,7 @@ static void deleted_cb(lv_event_t *e)
     path_label = NULL;
 }
 
+/* "Now Playing" shortcut button, shown while a track is loaded */
 static void player_cb(lv_event_t *e)
 {
     ui_nav_open(SCREEN_PLAYER);

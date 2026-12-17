@@ -12,8 +12,11 @@ lv_obj_t *ui_settings_create(void);
 /* Library: browse folders and files on the SD card. */
 lv_obj_t *ui_library_create(void);
 
+/* Now Playing: track title, queue position, state/time and previous / play-pause / stop / next. */
 lv_obj_t *ui_player_create(void);
+/* True once any track has been started (the Library then shows a Now Playing shortcut). */
 bool ui_player_has_track(void);
+/* Plays path (unless it is already the playing track) and opens Now Playing. */
 esp_err_t ui_player_open(const char *path);
 
 /* Photos: list of the JPEG files in /pic on the SD card, plus a "Slideshow" entry. */

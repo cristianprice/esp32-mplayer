@@ -9,3 +9,6 @@ esp_err_t haptics_init(void);
 
 /* Plays one strong click. Does nothing if the driver was not found. */
 void haptics_click(void);
+
+/* Plays three strong buzzes (about one second in all), used for the timer alarm. Call it again to repeat. */
+void haptics_alarm(void);

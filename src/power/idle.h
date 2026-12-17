@@ -15,3 +15,6 @@ void idle_settings_changed(void);
 
 /* Wake immediately on a knob turn, even when playback consumes the detent. */
 void idle_knob_activity(void);
+
+/* Turns the screen on and counts as user activity, e.g. when the timer alarm goes off. */
+void idle_wake(void);

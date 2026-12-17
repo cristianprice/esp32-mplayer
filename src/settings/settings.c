@@ -6,7 +6,7 @@
 #define NS "player"   /* NVS namespace for all player settings */
 
 /* Defaults, used when nothing is stored yet */
-static settings_t cur = {.brightness = 80, .screen_timeout_s = 60};
+static settings_t cur = {.brightness = 80, .screen_timeout_s = 60, .timer_s = 5 * 60};
 
 /* Writes one 32-bit value and commits it so it survives a reset. Errors are ignored on purpose:
  * a failed save must not break the UI, the value just reverts on next boot. */
@@ -35,6 +35,7 @@ esp_err_t settings_init(void)
         /* Range checks guard against corrupted or out-of-date stored values */
         if (nvs_get_u32(h, "bright", &v) == ESP_OK && v >= 5 && v <= 100) cur.brightness = v;
         if (nvs_get_u32(h, "timeout", &v) == ESP_OK && v <= 3600) cur.screen_timeout_s = v;
+        if (nvs_get_u32(h, "timer", &v) == ESP_OK && v >= 1 && v < 24 * 3600) cur.timer_s = v;
         nvs_close(h);
     }
     return ESP_OK;
@@ -55,4 +56,11 @@ void settings_set_screen_timeout(uint16_t seconds)
 {
     cur.screen_timeout_s = seconds;
     save_u32("timeout", seconds);
+}
+
+void settings_set_timer(uint32_t seconds)
+{
+    if (seconds == cur.timer_s) return;   /* unchanged: skip the flash write */
+    cur.timer_s = seconds;
+    save_u32("timer", seconds);
 }

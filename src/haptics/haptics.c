@@ -35,3 +35,13 @@ void haptics_click(void)
     const uint8_t seq[][2] = {{0x04, 1}, {0x05, 0}, {0x0C, 1}};
     for (int i = 0; i < 3; i++) i2c_master_transmit(dev, seq[i], 2, 100);
 }
+
+void haptics_alarm(void)
+{
+    if (!dev) return;
+    /* Waveform sequence slots 0x04..0x0A: effect 14 (strong buzz 100 %) three times with 150 ms pauses
+     * (a slot value with bit 7 set is a wait of (value & 0x7F) * 10 ms), then 0 = end; 0x0C GO = 1 */
+    const uint8_t seq[][2] = {{0x04, 14}, {0x05, 0x80 | 15}, {0x06, 14}, {0x07, 0x80 | 15},
+                              {0x08, 14}, {0x09, 0}, {0x0C, 1}};
+    for (int i = 0; i < 7; i++) i2c_master_transmit(dev, seq[i], 2, 100);
+}

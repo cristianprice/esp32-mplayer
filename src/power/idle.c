@@ -82,3 +82,11 @@ void idle_settings_changed(void)
 {
     lv_display_trigger_activity(display);
 }
+
+void idle_knob_activity(void)
+{
+    if (!display) return;
+    lv_display_trigger_activity(display);
+    if (state == SCREEN_OFF) lv_obj_add_flag(shield, LV_OBJ_FLAG_HIDDEN);
+    set_state(SCREEN_ON);
+}

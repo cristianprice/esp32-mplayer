@@ -1,6 +1,7 @@
 #pragma once
 /* Screen constructors used by ui_nav.c. Each returns a new, not yet loaded LVGL screen object. */
 #include "lvgl.h"
+#include "esp_err.h"
 
 /* Radial menu: eight round buttons arranged on a circle around the screen centre. */
 lv_obj_t *ui_home_create(void);
@@ -8,8 +9,12 @@ lv_obj_t *ui_home_create(void);
 /* Brightness arc around the rim plus a "screen off after" roller. */
 lv_obj_t *ui_settings_create(void);
 
-/* Library: browse folders and files on the SD card (no playback yet). */
+/* Library: browse folders and files on the SD card. */
 lv_obj_t *ui_library_create(void);
+
+lv_obj_t *ui_player_create(void);
+bool ui_player_has_track(void);
+esp_err_t ui_player_open(const char *path);
 
 /* Photos: list of the JPEG files in /pic on the SD card, plus a "Slideshow" entry. */
 lv_obj_t *ui_photos_create(void);

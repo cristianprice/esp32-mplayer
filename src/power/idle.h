@@ -12,3 +12,6 @@ void idle_init(lv_display_t *disp);
 
 /* Call after the timeout setting changed: counts as user activity so the new value starts fresh. */
 void idle_settings_changed(void);
+
+/* Wake immediately on a knob turn, even when playback consumes the detent. */
+void idle_knob_activity(void);

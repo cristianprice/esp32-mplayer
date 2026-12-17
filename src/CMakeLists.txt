@@ -19,6 +19,7 @@ set(srcs
     audio/audio_art.c       # embedded cover image decoding
     audio/id3_cover.c       # ID3 attached-picture parsing
     ui/ui_library.c         # library browser screen
+    ui/ui_player.c          # now-playing controls
     clock/clock.c           # time zone + SNTP
     ui/ui_photos.c          # photo frame screen
     ui/ui_clock.c           # clock screen

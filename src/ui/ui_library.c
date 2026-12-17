@@ -1,11 +1,11 @@
-/* Library screen: browse the SD card folders and files. See ui_screens.h.
- * Playback is not available yet; tapping a file only shows its details. */
+/* Library screen: browse the SD card and open playable tracks. See ui_screens.h. */
 #include <stdio.h>
 #include <string.h>
 #include "ui_screens.h"
 #include "ui_nav.h"
 #include "ui_theme.h"
 #include "library.h"
+#include "audio.h"
 
 #define SD_ROOT      "/sdcard"
 #define MAX_SHOWN    150    /* creating many LVGL buttons is slow; very large folders are cut at this */
@@ -54,8 +54,13 @@ static void entry_cb(lv_event_t *e)
         size_t len = strlen(cur);
         snprintf(cur + len, sizeof(cur) - len, "/%s", entries[idx].name);
         populate();
+    } else if (audio_is_mp3(entries[idx].name)) {
+        char path[sizeof(cur) + sizeof(entries[idx].name)];
+        snprintf(path, sizeof(path), "%s/%s", cur, entries[idx].name);
+        if (ui_player_open(path) != ESP_OK) lv_label_set_text(path_label, "Audio unavailable");
+    } else if (entries[idx].type == MEDIA_AUDIO) {
+        lv_label_set_text(path_label, "Only MP3 playback is supported");
     } else {
-        /* Files: show name and size where the path was, until the next folder change */
         lv_label_set_text_fmt(path_label, "%s\n%lu KB", entries[idx].name, (unsigned long)(entries[idx].size / 1024));
     }
 }
@@ -107,6 +112,11 @@ static void deleted_cb(lv_event_t *e)
     path_label = NULL;
 }
 
+static void player_cb(lv_event_t *e)
+{
+    ui_nav_open(SCREEN_PLAYER);
+}
+
 lv_obj_t *ui_library_create(void)
 {
     lv_obj_t *scr = lv_obj_create(NULL);
@@ -131,6 +141,17 @@ lv_obj_t *ui_library_create(void)
     lv_obj_set_style_pad_row(list, 6, 0);
 
     ui_nav_add_back_button(scr);
+    if (ui_player_has_track()) {
+        lv_obj_t *button = lv_button_create(scr);
+        theme_button(button);
+        lv_obj_set_size(button, 44, 38);
+        lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
+        lv_obj_align(button, LV_ALIGN_BOTTOM_MID, 72, -27);
+        lv_obj_t *label = lv_label_create(button);
+        lv_label_set_text(label, LV_SYMBOL_AUDIO);
+        lv_obj_center(label);
+        lv_obj_add_event_cb(button, player_cb, LV_EVENT_CLICKED, NULL);
+    }
     populate();
     return scr;
 }

@@ -15,8 +15,8 @@ static lv_obj_t *build(screen_id_t id)
     case SCREEN_WIFI:     return ui_wifi_create();
     case SCREEN_FTP:      return ui_ftp_create();
     case SCREEN_WIFI_PASS: return ui_wifi_pass_create();
-    /* Not implemented yet: show a "coming soon" page */
     case SCREEN_LIBRARY:  return ui_library_create();
+    case SCREEN_PLAYER:   return ui_player_create();
     case SCREEN_RADIO:    return ui_placeholder_create("Radio", LV_SYMBOL_VOLUME_MAX);
     case SCREEN_VIDEO:    return ui_placeholder_create("Video", LV_SYMBOL_VIDEO);
     case SCREEN_PHOTOS:   return ui_photos_create();

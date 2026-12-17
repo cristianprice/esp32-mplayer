@@ -10,8 +10,43 @@
 #include "knob.h"
 #include "haptics.h"
 #include "pins.h"
+#include "audio.h"
+#include "ui_theme.h"
 
 static const char *TAG = "ui";
+static lv_obj_t *volume_arc;
+static lv_timer_t *volume_timer;
+
+static void hide_volume(lv_timer_t *timer)
+{
+    lv_obj_add_flag(volume_arc, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_pause(timer);
+}
+
+static void show_volume(int volume)
+{
+    if (!volume_timer) return;
+    lv_arc_set_value(volume_arc, volume);
+    lv_obj_remove_flag(volume_arc, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_reset(volume_timer);
+    lv_timer_resume(volume_timer);
+}
+
+static void init_volume_popup(void)
+{
+    volume_arc = lv_arc_create(lv_layer_top());
+    lv_obj_set_size(volume_arc, 350, 350);
+    lv_obj_center(volume_arc);
+    lv_obj_remove_flag(volume_arc, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_style(volume_arc, NULL, LV_PART_KNOB);
+    lv_obj_set_style_arc_color(volume_arc, THEME_DIM, LV_PART_MAIN);
+    lv_obj_set_style_arc_color(volume_arc, THEME_ACCENT, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_width(volume_arc, 5, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(volume_arc, 5, LV_PART_INDICATOR);
+    lv_obj_add_flag(volume_arc, LV_OBJ_FLAG_HIDDEN);
+    volume_timer = lv_timer_create(hide_volume, 1500, NULL);
+    if (volume_timer) lv_timer_pause(volume_timer);
+}
 
 /* Tapping the Wi-Fi icon in the status bar opens the Wi-Fi screen */
 static void open_wifi(void)
@@ -23,7 +58,19 @@ static void open_wifi(void)
  * detents turned since the last read. There is no push button, so the state is always "released". */
 static void knob_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    data->enc_diff = knob_take_delta();
+    int delta = knob_take_delta();
+    if (delta && audio_state() == AUDIO_PLAYING) {
+        idle_knob_activity();
+        int volume = audio_volume();
+        /* Clockwise is negative in the encoder's navigation mapping. */
+        int updated = audio_adjust_volume(-delta);
+        if (updated != volume) haptics_click();
+        show_volume(updated);
+        delta = 0;
+    } else if (delta) {
+        idle_knob_activity();
+    }
+    data->enc_diff = delta;
     data->state = LV_INDEV_STATE_RELEASED;
 }
 
@@ -88,6 +135,7 @@ esp_err_t ui_init(void)
     status_on_network_tap(open_wifi);
     status_init();     /* icons on the top layer, below the idle shield */
     idle_init(disp);   /* after the first screen so the wake-up shield sits on LVGL's top layer */
+    init_volume_popup();
     lvgl_port_unlock();
     return ESP_OK;
 }

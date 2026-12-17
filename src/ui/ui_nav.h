@@ -5,13 +5,14 @@
  */
 #include "lvgl.h"
 
-/* All screens of the player. Library/Radio/Video/Photos/Clock are placeholders for now. */
+/* All screens of the player. */
 typedef enum {
     SCREEN_HOME, SCREEN_LIBRARY, SCREEN_RADIO, SCREEN_VIDEO, SCREEN_PHOTOS, SCREEN_CLOCK, SCREEN_SETTINGS,
     SCREEN_FTP,         /* FTP server on/off and address */
     SCREEN_WIFI,        /* network list + connection status */
     SCREEN_WIFI_PASS,   /* password entry for the network chosen in SCREEN_WIFI */
-    SCREEN_PHOTO_VIEW   /* full-screen photo, opened from the SCREEN_PHOTOS list */
+    SCREEN_PHOTO_VIEW,  /* full-screen photo, opened from the SCREEN_PHOTOS list */
+    SCREEN_PLAYER
 } screen_id_t;
 
 /* Gives the navigator the shared knob/touch focus group. */

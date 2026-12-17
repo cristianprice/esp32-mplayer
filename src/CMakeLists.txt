@@ -15,7 +15,8 @@ set(srcs
     ui/ui_wifi.c            # Wi-Fi list and password screens
     ftp/ftp_server.c        # FTP server on the SD card
     library/library.c       # SD folder listing and media classification
-    audio/audio.c           # MP3 playback through the I2S DAC
+    audio/audio.c           # playback engine and folder queue (I2S DAC)
+    audio/pcm.c             # PCM sample-format conversion
     audio/audio_art.c       # embedded cover image decoding
     audio/id3_cover.c       # ID3 attached-picture parsing
     ui/ui_library.c         # library browser screen

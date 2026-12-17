@@ -1,18 +1,41 @@
 #pragma once
+/*
+ * Audio engine: decodes files from the SD card and plays them through the I2S DAC on a background task.
+ * All functions are safe to call from the UI task and return immediately.
+ */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include "esp_err.h"
 
+/* Playback state, as last reported by the audio task */
 typedef enum {
     AUDIO_IDLE, AUDIO_LOADING, AUDIO_PLAYING, AUDIO_PAUSED, AUDIO_FINISHED, AUDIO_ERROR
 } audio_state_t;
 
+/* Sets up the DAC mute pin, registers the decoders and starts the audio task. Call once at boot. */
 esp_err_t audio_init(void);
-bool audio_is_mp3(const char *name);
-esp_err_t audio_play(const char *path, unsigned *track_id);
+/* True for the formats the player can decode: MP3, AAC, M4A, FLAC, WAV, OGG (Vorbis/Opus). */
+bool audio_is_supported(const char *name);
+/* Plays path and queues the other playable files of its folder (name order) after it. */
+esp_err_t audio_play(const char *path);
+/* Stops playback; the current track is remembered so it can be played again. */
 void audio_stop(void);
+/* Skips to the next queued track; does nothing on the last one. */
+void audio_next(void);
+/* Restarts the track after its first 3 seconds, otherwise goes to the previous one. */
+void audio_previous(void);
+/* Pauses (true) or resumes (false) the current track; the amplifier is muted while paused. */
 void audio_pause(bool pause);
 audio_state_t audio_state(void);
+/* Copies the current (or last) track path into path if given; returns its id, 0 if there is none.
+ * The id changes whenever a track starts, so the UI can spot track changes. */
+unsigned audio_track(char *path, size_t size);
+/* Position of the current track in the queue (0-based) and the queue length. */
+void audio_queue_position(int *index, int *count);
+/* Seconds played of the current track. */
 unsigned audio_elapsed_seconds(void);
+/* Volume in percent (0..100). */
 int audio_volume(void);
+/* Changes the volume by 5 % per knob detent (positive = louder); returns the new level. */
 int audio_adjust_volume(int detents);

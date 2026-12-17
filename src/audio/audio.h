@@ -19,6 +19,11 @@ esp_err_t audio_init(void);
 bool audio_is_supported(const char *name);
 /* Plays path and queues the other playable files of its folder (name order) after it. */
 esp_err_t audio_play(const char *path);
+/* Plays an internet radio stream (http:// or https:// URL to MP3, AAC/HE-AAC, Ogg or FLAC audio). The URL
+ * becomes the current "track"; the queue is cleared. See radio/stream.h for the download side. */
+esp_err_t audio_play_stream(const char *url);
+/* True if the current (or last) track is a radio stream rather than a file. */
+bool audio_is_stream(void);
 /* Stops playback; the current track is remembered so it can be played again. */
 void audio_stop(void);
 /* Skips to the next queued track; does nothing on the last one. */

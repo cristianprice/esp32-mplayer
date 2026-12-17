@@ -17,6 +17,10 @@
  * Library list (folders first, then names ignoring case). When a track ends the next one starts
  * automatically; at the end of the folder playback stops.
  *
+ * Internet radio: audio_play_stream() plays a URL instead of a file. The download runs in stream.c's own
+ * task into a PSRAM ring buffer; this task reads from that buffer (source_read), waiting for STREAM_PREBUFFER
+ * bytes first, and picks the decoder from the stream's Content-Type. Streams have no queue.
+ *
  * Alarm: audio_alarm() (used by the countdown timer) stops the music and plays a generated beep
  * pattern instead, until the next request (normally audio_stop()) or ALARM_MAX_S.
  */
@@ -51,6 +55,7 @@
 #include "pcm.h"
 #include "pins.h"
 #include "power.h"
+#include "stream.h"
 
 #define READ_BYTES     (32 * 1024)  /* file bytes read from the SD card per chunk */
 #define DECODE_BYTES   (16 * 1024)  /* initial decoder output buffer; grown on demand (e.g. 24-bit FLAC blocks) */
@@ -58,7 +63,7 @@
 #define DMA_FRAMES     240          /* ... of this many stereo frames each (~33 ms of buffering at 44.1 kHz) */
 #define MAX_QUEUE      256          /* folder entries read when building the play queue */
 #define RESTART_AFTER  3            /* seconds after which "previous" restarts the track instead */
-#define PATH_BYTES     352          /* full path: folder (up to 256) + "/" + file name (up to 95) */
+#define PATH_BYTES     352          /* full path: folder (up to 256) + "/" + file name (up to 95), or a stream URL */
 
 /* Alarm sound: ALARM_BEEPS beeps of ALARM_HZ, ALARM_BEEP_MS long and ALARM_STEP_MS apart, repeated every
  * ALARM_CYCLE_MS. A 22.05 kHz output rate is plenty for a 1.76 kHz tone. */
@@ -78,12 +83,13 @@ typedef enum {
     REQ_NEXT,       /* skip to the next queued track */
     REQ_PREVIOUS,   /* restart the track, or go to the previous one in its first seconds */
     REQ_ALARM,      /* stop the music and beep until the next request */
+    REQ_STREAM,     /* play the internet radio stream at `path` (a URL); no queue */
 } request_type_t;
 
 typedef struct {
     request_type_t type;
-    unsigned id;              /* REQ_PLAY only: track id already handed out to the UI */
-    char path[PATH_BYTES];    /* REQ_PLAY only */
+    unsigned id;              /* REQ_PLAY/REQ_STREAM: track id already handed out to the UI */
+    char path[PATH_BYTES];    /* REQ_PLAY: file path; REQ_STREAM: URL */
 } request_t;
 
 /* File extension -> simple-decoder type. The containers pick the codec inside on their own:
@@ -118,6 +124,7 @@ static atomic_bool paused;                /* set by the UI, honoured by the deco
 static atomic_uint elapsed;               /* seconds played of the current track */
 static atomic_uint serial;                /* last track id handed out; ids start at 1 */
 static atomic_int queue_index, queue_count;
+static atomic_bool streaming;             /* the current/last track is a radio stream, not a file */
 
 /* Current track (path + id) shown by the UI. Written by both the UI (audio_play) and the audio task
  * (auto-advance, next/previous), so it is guarded by a mutex. */
@@ -192,11 +199,33 @@ esp_err_t audio_play(const char *path)
     memcpy(request.path, path, len + 1);
     request.id = atomic_fetch_add(&serial, 1) + 1;
     atomic_store(&paused, false);
+    atomic_store(&streaming, false);
     /* Publish the track right away so the Now Playing screen shows the new title immediately,
      * not only once the audio task has picked the request up */
     set_track(path, request.id);
     send(&request, true);
     return ESP_OK;
+}
+
+esp_err_t audio_play_stream(const char *url)
+{
+    if (!requests) return ESP_ERR_INVALID_STATE;
+    request_t request = {.type = REQ_STREAM};
+    size_t len = strlen(url);
+    if (len >= sizeof(request.path) || (strncmp(url, "http://", 7) && strncmp(url, "https://", 8)))
+        return ESP_ERR_INVALID_ARG;
+    memcpy(request.path, url, len + 1);
+    request.id = atomic_fetch_add(&serial, 1) + 1;
+    atomic_store(&paused, false);
+    atomic_store(&streaming, true);
+    set_track(url, request.id);
+    send(&request, true);
+    return ESP_OK;
+}
+
+bool audio_is_stream(void)
+{
+    return atomic_load(&streaming);
 }
 
 void audio_stop(void)
@@ -321,18 +350,89 @@ static bool wait_while_paused(void)
     return !interrupted();
 }
 
-/* Plays one file from start to end. Returns true if it played to the end, false on an error or when
- * a new request interrupted it (the caller tells the two apart with interrupted()). */
-static bool play_track(const char *path, unsigned id)
+/* Where play_track() gets its compressed bytes from: a file on the SD card, or the radio stream (stream.c),
+ * which the download task keeps filling in the background. */
+typedef struct {
+    FILE *file;        /* file source; NULL for the radio stream */
+    bool buffering;    /* stream: (re)filling the buffer before playing on */
+} source_t;
+
+/* Reads up to n bytes. Returns the count (0 = nothing more), or -1 on an error or when a new request
+ * interrupted the wait. *eos is set once the source has no more data after this chunk. */
+static int source_read(source_t *src, uint8_t *buf, size_t n, bool *eos)
 {
-    FILE *file = fopen(path, "rb");
-    if (!file) {
-        ESP_LOGW(TAG, "Cannot open %s", path);
-        return false;
+    *eos = false;
+    if (src->file) {
+        /* Peeking one byte past a full chunk tells whether this is the last one: some parsers (FLAC)
+         * only flush their final frame when told about end of stream. */
+        size_t count = fread(buf, 1, n, src->file);
+        if (count == n) {
+            int next = fgetc(src->file);
+            if (next != EOF && ungetc(next, src->file) == EOF) return -1;
+        }
+        if (ferror(src->file)) return -1;
+        *eos = feof(src->file);
+        return count;
     }
-    /* Decodes the ID3 cover (if any) for the Now Playing background and leaves the file positioned
-     * after the ID3 tag; files without one are rewound to the start */
-    audio_art_load(file, id);
+    /* Stream: never runs out by itself, so eos stays false; it ends on a failure or a new request. Before
+     * playing (and after running dry) wait for STREAM_PREBUFFER bytes, so short network hiccups do not stutter. */
+    for (;;) {
+        if (interrupted()) return -1;
+        stream_status_t st = stream_status();
+        size_t have = stream_buffered();
+        if (st == STREAM_FAILED && !have) return -1;
+        if (src->buffering && have < STREAM_PREBUFFER && st != STREAM_FAILED) {
+            set_state(AUDIO_LOADING);   /* shown as "Buffering" (the DAC plays silence meanwhile) */
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        src->buffering = false;
+        size_t got = stream_read(buf, n, 100);
+        if (got) return got;
+        ESP_LOGW(TAG, "Stream buffer ran dry, rebuffering");
+        src->buffering = true;
+    }
+}
+
+/* Plays one file from start to end, or a radio stream (stream = true, path is the URL) until it fails or
+ * is interrupted. Returns true if it played to the end, false on an error or when
+ * a new request interrupted it (the caller tells the two apart with interrupted()). */
+static bool play_track(const char *path, unsigned id, bool stream)
+{
+    source_t src = {.buffering = true};
+    esp_audio_simple_dec_cfg_t decoder_cfg = {0};
+    esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
+    if (stream) {
+        /* Radio: connect, then wait for the server's answer to learn the format */
+        if (stream_start(path) != ESP_OK) return false;
+        stream_status_t st;
+        while ((st = stream_status()) == STREAM_CONNECTING && !interrupted()) vTaskDelay(pdMS_TO_TICKS(50));
+        if (st != STREAM_RUNNING) {
+            stream_stop();
+            return false;
+        }
+        static const esp_audio_simple_dec_type_t types[] = {
+            [STREAM_FMT_MP3] = ESP_AUDIO_SIMPLE_DEC_TYPE_MP3, [STREAM_FMT_AAC] = ESP_AUDIO_SIMPLE_DEC_TYPE_AAC,
+            [STREAM_FMT_OGG] = ESP_AUDIO_SIMPLE_DEC_TYPE_OGG, [STREAM_FMT_FLAC] = ESP_AUDIO_SIMPLE_DEC_TYPE_FLAC,
+        };
+        decoder_cfg.dec_type = types[stream_format()];
+        if (decoder_cfg.dec_type == ESP_AUDIO_SIMPLE_DEC_TYPE_AAC) {
+            /* Many stations send HE-AAC ("aacp"); without SBR it would play muffled at half the rate */
+            aac_cfg.aac_plus_enable = true;
+            decoder_cfg.dec_cfg = &aac_cfg;
+            decoder_cfg.cfg_size = sizeof(aac_cfg);
+        }
+    } else {
+        src.file = fopen(path, "rb");
+        if (!src.file) {
+            ESP_LOGW(TAG, "Cannot open %s", path);
+            return false;
+        }
+        /* Decodes the ID3 cover (if any) for the Now Playing background and leaves the file positioned
+         * after the ID3 tag; files without one are rewound to the start */
+        audio_art_load(src.file, id);
+        decoder_cfg.dec_type = decoder_type(path);
+    }
 
     /* Three buffers, all in PSRAM: raw file bytes, decoder output (in the file's own sample format)
      * and the 16-bit stereo copy sent to I2S. The last two grow when a codec needs more. */
@@ -345,19 +445,13 @@ static bool play_track(const char *path, unsigned id)
     bool ok = false, enabled = false;     /* enabled: I2S started, which happens on the first decoded frame */
     uint64_t frames_played = 0;
     esp_audio_simple_dec_info_t info = {0};
-    esp_audio_simple_dec_cfg_t decoder_cfg = {.dec_type = decoder_type(path)};
     if (!input || !decoded || esp_audio_simple_dec_open(&decoder_cfg, &decoder) != ESP_AUDIO_ERR_OK) goto done;
 
     while (!interrupted()) {
-        /* Read the next chunk. Peeking one byte past a full chunk tells whether this is the last one:
-         * some parsers (FLAC) only flush their final frame when told about end of stream. */
-        size_t count = fread(input, 1, READ_BYTES, file);
-        if (count == READ_BYTES) {
-            int next = fgetc(file);
-            if (next != EOF && ungetc(next, file) == EOF) goto done;
-        }
-        if (ferror(file)) goto done;
-        esp_audio_simple_dec_raw_t raw = {.buffer = input, .len = count, .eos = feof(file)};
+        bool eos;
+        int count = source_read(&src, input, READ_BYTES, &eos);
+        if (count < 0) goto done;
+        esp_audio_simple_dec_raw_t raw = {.buffer = input, .len = count, .eos = eos};
 
         /* Feed the chunk to the decoder until it is used up; each call returns at most one frame */
         while (raw.len && wait_while_paused()) {
@@ -434,7 +528,8 @@ done:
     heap_caps_free(stereo);
     heap_caps_free(decoded);
     heap_caps_free(input);
-    fclose(file);
+    if (src.file) fclose(src.file);
+    else stream_stop();
     return ok;
 }
 
@@ -542,11 +637,21 @@ static bool resolve(const request_t *request, char *path, unsigned *id)
     int index = atomic_load(&queue_index);
     switch (request->type) {
     case REQ_PLAY:
+        atomic_store(&streaming, false);
         build_queue(request->path);
         strlcpy(path, request->path, PATH_BYTES);
         *id = request->id;
         /* audio_play() already published this track, but an auto-advance running at that moment may
          * have overwritten it; publish again so the UI shows the right one */
+        set_track(path, *id);
+        return true;
+    case REQ_STREAM:
+        /* A stream has no queue: next/previous do nothing while it plays */
+        atomic_store(&streaming, true);
+        atomic_store(&queue_count, 0);
+        atomic_store(&queue_index, 0);
+        strlcpy(path, request->path, PATH_BYTES);
+        *id = request->id;
         set_track(path, *id);
         return true;
     case REQ_NEXT:
@@ -590,9 +695,14 @@ static void audio_task(void *arg)
         for (;;) {
             atomic_store(&elapsed, 0);
             set_state(AUDIO_LOADING);
-            bool ok = play_track(path, id);
+            bool ok = play_track(path, id, request.type == REQ_STREAM);
             audio_art_clear();
             if (interrupted()) break;   /* a new request is waiting: handle it in the outer loop */
+            if (request.type == REQ_STREAM) {
+                /* A stream only ends when it fails (it reconnects by itself on short drops) */
+                set_state(AUDIO_ERROR);
+                break;
+            }
             /* Auto-advance. Unplayable files are skipped, but if every file in the queue failed in a
              * row, stop instead of cycling through errors. */
             failures = ok ? 0 : failures + 1;

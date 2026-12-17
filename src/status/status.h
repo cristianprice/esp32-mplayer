@@ -2,7 +2,7 @@
 /*
  * Status bar feature: two small icons at the top of the round screen on every screen:
  *   - network (Wi-Fi) state with signal strength
- *   - battery level (or a plug symbol when no battery is detected)
+ *   - battery level on battery power, a charge symbol on USB power (level unreadable then)
  * Battery is measured with the ADC; Wi-Fi state is pushed in by the (future) network module.
  */
 #include <stdbool.h>
@@ -27,5 +27,5 @@ void status_set_network(net_state_t state, int rssi_dbm);
 /* Registers what happens when the user taps the network icon (used to open the Wi-Fi screen). */
 void status_on_network_tap(void (*handler)(void));
 
-/* Last measured battery state; percent is -1 when no battery is detected. */
+/* Last measured battery level; -1 when unknown (USB powered or no valid ADC reading). */
 int status_battery_percent(void);

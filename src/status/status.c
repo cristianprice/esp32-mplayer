@@ -1,4 +1,6 @@
 /* Status bar: network + battery icons. See status.h. */
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_oneshot.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
@@ -11,25 +13,28 @@ static const char *TAG = "status";
 /* ---- Battery measurement ---- */
 #define BAT_ADC_UNIT      ADC_UNIT_2
 #define BAT_ADC_CHANNEL   ADC_CHANNEL_5    /* GPIO55 is ADC2 channel 5 on the ESP32-S31 */
-/* Assumed 1:2 resistor divider (typical for these boards). If the reported voltage is off, fix this
- * number: real battery voltage = pin voltage * divider. Check the schematic/multimeter. */
-#define BAT_DIVIDER       2.0f
-/* The ESP32-S31 ADC only supports 0 dB attenuation (ESP_ERR_INVALID_ARG for anything else), whose
- * full scale is about 1.1 V. A rough conversion without per-chip calibration (good to maybe +-10 %),
- * enough for a level icon. The divider on the board must bring 4.2 V under this to be readable. */
-#define ADC_FULLSCALE_MV  1100
-/* This chip reports 17-bit ADC readings (SOC_ADC_RTC_MAX_BITWIDTH), so full scale is 2^17-1 */
-#define ADC_MAX_RAW       131071
-#define BAT_EMPTY_MV      3300             /* LiPo ~0 % */
-#define BAT_FULL_MV       4200             /* LiPo 100 % */
-/* Below this battery voltage we assume the pin is floating (nothing connected) and show a USB icon */
+/* What GPIO55 sees (vendor schematic JC3636F118, sheet "other"): BATT_ADC is the middle of
+ * R6 = 15k (top) / R63 = 10k (bottom) on the board's 5V rail, so rail = pin * (15 + 10) / 10.
+ * That rail is NOT the battery itself. The power sheet feeds it from either:
+ *   - USB VBUS through Schottky diode D2  -> about 4.6-4.8 V; the battery is invisible then, or
+ *   - the LiPo (VBAT) through P-MOSFET Q1 when USB is unplugged -> the rail is the cell voltage.
+ * The TP4055 charger's status pin is not wired to the ESP32, so charging cannot be detected directly. */
+#define BAT_DIVIDER       2.5f
+/* The ESP32-S31 ADC only supports 0 dB attenuation. Its raw result is not proportional to the voltage
+ * (the converter uses weighted, redundant bits), so readings are turned into millivolts with ESP-IDF's
+ * line-fitting calibration, which applies the per-chip values burnt into eFuse. */
+/* Rail above this = USB power (a LiPo never exceeds 4.2 V); the icon then shows "charging" */
+#define BAT_USB_MV        4300
+/* Rail below this = implausible reading (ADC fault); the icon shows USB as a safe fallback */
 #define BAT_PRESENT_MV    2500
 #define BAT_POLL_MS       5000             /* how often the battery is sampled */
 #define BAT_SAMPLES       16               /* readings averaged per sample, to reduce ADC noise */
 
 static adc_oneshot_unit_handle_t adc;
-static int battery_pct = -1;               /* -1 = no battery detected */
-static int battery_mv;
+static adc_cali_handle_t cali;            /* raw -> millivolt conversion for the battery channel */
+static int battery_pct = -1;               /* -1 = level unknown (USB powered or ADC fault) */
+static int battery_mv;                     /* last 5V-rail voltage (smoothed when on battery) */
+static bool on_usb;                        /* rail is fed from USB: battery is charging/unmeasurable */
 
 /* ---- Icons ---- */
 static lv_obj_t *net_icon;
@@ -38,22 +43,21 @@ static void (*tap_handler)(void);   /* set by status_on_network_tap */
 static net_state_t net_state = NET_OFF;
 static int net_rssi;
 
-/* Reads the battery voltage in millivolts (averaged); returns -1 if the ADC is unavailable */
+/* Reads the 5V rail in millivolts (averaged); returns -1 if the ADC is unavailable.
+ * On battery this is the cell voltage; on USB it is VBUS minus a diode drop. */
 static int read_battery_mv(void)
 {
-    if (!adc) return -1;
-    int sum = 0, n = 0, raw;
+    if (!adc || !cali) return -1;
+    int sum = 0, n = 0, raw, mv;
     for (int i = 0; i < BAT_SAMPLES; i++)
-        if (adc_oneshot_read(adc, BAT_ADC_CHANNEL, &raw) == ESP_OK) {
-            sum += raw;
+        if (adc_oneshot_read(adc, BAT_ADC_CHANNEL, &raw) == ESP_OK &&
+            adc_cali_chan_raw_to_voltage(cali, BAT_ADC_CHANNEL, raw, &mv) == ESP_OK) {
+            sum += mv;
             n++;
         }
     if (!n) return -1;
-    ESP_LOGI(TAG, "battery ADC raw avg %d", sum / n);   /* for calibrating the divider on real hardware */
-    /* A reading stuck at full scale means the pin is above the ADC range (floating or no suitable divider):
-     * it carries no battery information, so report "no battery" instead of a bogus level */
-    if (sum / n > ADC_MAX_RAW * 98 / 100) return -1;
-    float pin_mv = (float)sum / n * ADC_FULLSCALE_MV / ADC_MAX_RAW;   /* raw value to pin millivolts */
+    int pin_mv = sum / n;
+    ESP_LOGI(TAG, "battery pin %d mV (x%.1f divider = rail %d mV)", pin_mv, BAT_DIVIDER, (int)(pin_mv * BAT_DIVIDER));
     return (int)(pin_mv * BAT_DIVIDER);
 }
 
@@ -73,11 +77,17 @@ static void refresh_network(void)
     lv_label_set_text(net_icon, net_state == NET_OFF ? LV_SYMBOL_CLOSE : LV_SYMBOL_WIFI);
 }
 
-/* Redraws the battery icon from battery_pct */
+/* Redraws the battery icon from on_usb / battery_pct */
 static void refresh_battery(void)
 {
+    if (on_usb) {
+        /* USB powered: the battery may be charging, but its level cannot be read (see BAT_DIVIDER) */
+        lv_label_set_text(bat_icon, LV_SYMBOL_CHARGE);
+        lv_obj_set_style_text_color(bat_icon, lv_color_hex(0xFF8C00), 0);
+        return;
+    }
     if (battery_pct < 0) {
-        lv_label_set_text(bat_icon, LV_SYMBOL_USB);   /* no battery: powered from USB */
+        lv_label_set_text(bat_icon, LV_SYMBOL_USB);   /* no usable reading */
         lv_obj_set_style_text_color(bat_icon, lv_color_hex(0x7A4400), 0);
         return;
     }
@@ -89,16 +99,46 @@ static void refresh_battery(void)
     lv_obj_set_style_text_color(bat_icon, battery_pct <= 15 ? lv_color_hex(0xFF3010) : lv_color_hex(0xFF8C00), 0);
 }
 
+/* Typical single-cell LiPo resting voltage -> charge, from full to empty. The voltage does not fall
+ * linearly: it drops fast near full and near empty and stays flat around 3.7-3.8 V in between.
+ * Under load (screen, Wi-Fi, audio) the voltage sags a little, so the level reads somewhat low. */
+static const struct { int mv, pct; } lipo_curve[] = {
+    {4200, 100}, {4100, 90}, {4000, 80}, {3920, 70}, {3850, 60}, {3800, 50},
+    {3750, 40}, {3700, 30}, {3650, 20}, {3550, 10}, {3400, 5}, {3300, 0},
+};
+
+/* Battery millivolts -> percent, interpolating linearly between the points of lipo_curve */
+static int lipo_percent(int mv)
+{
+    if (mv >= lipo_curve[0].mv) return 100;
+    for (size_t i = 1; i < sizeof(lipo_curve) / sizeof(lipo_curve[0]); i++) {
+        if (mv >= lipo_curve[i].mv) {
+            int span_mv = lipo_curve[i - 1].mv - lipo_curve[i].mv;
+            int span_pct = lipo_curve[i - 1].pct - lipo_curve[i].pct;
+            return lipo_curve[i].pct + (mv - lipo_curve[i].mv) * span_pct / span_mv;
+        }
+    }
+    return 0;
+}
+
 /* LVGL timer: samples the battery and refreshes its icon */
 static void battery_timer_cb(lv_timer_t *t)
 {
+    static int smoothed_mv = -1;   /* filtered voltage; -1 until the first valid reading */
     int mv = read_battery_mv();
     battery_mv = mv;
-    if (mv < BAT_PRESENT_MV) {
+    on_usb = mv > BAT_USB_MV;
+    if (on_usb || mv < BAT_PRESENT_MV) {
+        /* USB power or a bad reading: no level. Restart the filter so that, after unplugging,
+         * the first battery reading is used as is instead of being dragged down from ~4.7 V USB. */
+        smoothed_mv = -1;
         battery_pct = -1;
     } else {
-        int p = (mv - BAT_EMPTY_MV) * 100 / (BAT_FULL_MV - BAT_EMPTY_MV);
-        battery_pct = p < 0 ? 0 : (p > 100 ? 100 : p);
+        /* Exponential moving average (1/4 new, 3/4 old) so ADC noise and short load spikes
+         * do not make the percentage jump between samples. The first reading is taken as is. */
+        smoothed_mv = smoothed_mv < 0 ? mv : (smoothed_mv * 3 + mv) / 4;
+        battery_mv = smoothed_mv;
+        battery_pct = lipo_percent(smoothed_mv);
     }
     refresh_battery();
 }
@@ -115,16 +155,24 @@ void status_on_network_tap(void (*handler)(void))
 
 esp_err_t status_init(void)
 {
-    /* ADC setup. If it fails the battery icon simply stays on "USB". */
+    /* ADC setup. If it fails the battery icon shows "USB" (no reading). */
     adc_oneshot_unit_init_cfg_t uc = {.unit_id = BAT_ADC_UNIT};
     esp_err_t e = adc_oneshot_new_unit(&uc, &adc);
     if (e == ESP_OK) {
         adc_oneshot_chan_cfg_t cc = {.atten = ADC_ATTEN_DB_0, .bitwidth = ADC_BITWIDTH_DEFAULT};
         e = adc_oneshot_config_channel(adc, BAT_ADC_CHANNEL, &cc);
     }
+    if (e == ESP_OK) {
+        adc_cali_line_fitting_config_t calc = {
+            .unit_id = BAT_ADC_UNIT, .atten = ADC_ATTEN_DB_0, .bitwidth = ADC_BITWIDTH_DEFAULT,
+        };
+        e = adc_cali_create_scheme_line_fitting(&calc, &cali);
+    }
     if (e != ESP_OK) {
         ESP_LOGW(TAG, "battery ADC unavailable: %s", esp_err_to_name(e));
+        if (adc) adc_oneshot_del_unit(adc);
         adc = NULL;
+        cali = NULL;
     }
 
     /* Icons live on the top layer so they show over every screen. Positions are near the top centre,
@@ -142,7 +190,8 @@ esp_err_t status_init(void)
     battery_timer_cb(NULL);   /* first reading right away, then every BAT_POLL_MS */
     lv_timer_create(battery_timer_cb, BAT_POLL_MS, NULL);
 
-    if (battery_pct < 0) report_set(REPORT_BATTERY, "none detected (raw %d mV) - USB powered", battery_mv);
+    if (on_usb) report_set(REPORT_BATTERY, "USB powered (rail %d mV), level unknown", battery_mv);
+    else if (battery_pct < 0) report_set(REPORT_BATTERY, "no valid reading (%d mV)", battery_mv);
     else report_set(REPORT_BATTERY, "%d mV = %d%%", battery_mv, battery_pct);
     return e;
 }

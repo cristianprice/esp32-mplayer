@@ -16,7 +16,7 @@ player and desktop gadget built with PlatformIO, ESP-IDF 6.1.1 (pioarduino platf
 | Audio | PCM5100A DAC (I2S), PDM microphone |
 | Haptics | DRV2605L vibration motor driver |
 | USB-C | Notch down = serial/flash (`/dev/ttyACM0`); notch up = file transfer / USB audio |
-| Power | 5 V, about 1.3 W; battery connector and divider ratio unconfirmed |
+| Power | 5 V, about 1.3 W; TP4055 LiPo charger; GPIO55 senses the 5V rail through a 15k/10k divider (= battery voltage only when USB is unplugged) |
 
 No RTC chip is known on the board, so the clock needs Wi-Fi (SNTP) to get the time after every power-up.
 
@@ -30,7 +30,8 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Home menu**: radial ring of 8 entries (Library, Radio, Video, Photos, Clock, Wi-Fi, FTP, Settings).
 - **Settings**: brightness arc, screen-off timeout, free/total space of the SD card.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
-- **Status bar**: Wi-Fi and battery/USB icons; tapping the Wi-Fi icon opens the Wi-Fi screen.
+- **Status bar**: Wi-Fi icon and battery level (percent from a LiPo discharge curve, smoothed; a charge icon on
+  USB power, where the level cannot be read); tapping the Wi-Fi icon opens the Wi-Fi screen.
 - **Wi-Fi**: scan, select network, on-screen keyboard for the password, credentials saved, auto-reconnect.
 - **FTP server**: anonymous read/write on the SD card (passive and active modes), switched on/off from the
   FTP screen (off by default).

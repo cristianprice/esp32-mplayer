@@ -3,6 +3,7 @@
 #include "esp_lvgl_port.h"
 #include "ui.h"
 #include "ui_nav.h"
+#include "ui_screens.h"
 #include "idle.h"
 #include "status.h"
 #include "display.h"
@@ -59,7 +60,11 @@ static void open_wifi(void)
 static void knob_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
     int delta = knob_take_delta();
-    if (delta && audio_state() == AUDIO_PLAYING) {
+    if (delta && ui_timer_alert_dismiss()) {
+        /* A turn while the timer alert shows only dismisses it */
+        idle_knob_activity();
+        delta = 0;
+    } else if (delta && audio_state() == AUDIO_PLAYING) {
         idle_knob_activity();
         int volume = audio_volume();
         /* Clockwise is negative in the encoder's navigation mapping. */
@@ -136,6 +141,7 @@ esp_err_t ui_init(void)
     status_init();     /* icons on the top layer, below the idle shield */
     idle_init(disp);   /* after the first screen so the wake-up shield sits on LVGL's top layer */
     init_volume_popup();
+    ui_timer_alert_init();   /* last: its overlay must sit above the other top-layer objects */
     lvgl_port_unlock();
     return ESP_OK;
 }

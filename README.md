@@ -27,7 +27,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 - **UI**: LVGL 9 on the round display, touch and knob share one focus group; orange-on-black theme with
   border-only buttons (selected item filled orange with a black icon).
-- **Home menu**: radial ring of 8 entries (Library, Radio, Video, Photos, Clock, Wi-Fi, FTP, Settings).
+- **Home menu**: radial ring of 9 entries (Library, Radio, Video, Photos, Clock, Timer, Wi-Fi, FTP, Settings).
 - **Settings**: brightness arc, screen-off timeout, free/total space of the SD card.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
 - **Status bar**: Wi-Fi icon and battery level (percent from a LiPo discharge curve, smoothed; a charge icon on
@@ -44,6 +44,10 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   volume before starting playback.
 - **Clock**: digital time and date with a seconds arc; time set via SNTP (time zone EET/EEST) once Wi-Fi
   is connected.
+- **Timer**: set hours/minutes/seconds with the knob or touch (or 1/5/10 min presets), start, pause, cancel;
+  the remaining time shrinks a rim arc. It keeps counting with the screen closed or off. When time is up the
+  screen wakes with a "Time's up" overlay, the DAC beeps (stopping any music) and the motor buzzes, for up to
+  60 s; a tap or knob turn dismisses it. The last duration is remembered.
 - **Photos**: list of the JPEG files in `/pic` on the SD card; pick one to view it (prev/next buttons, tap
   for next) or start a slideshow (6 s per photo;
   decoded with esp_jpeg, large photos are downscaled while decoding; JPEG only).
@@ -51,7 +55,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 ## Planned
 
-Timer (haptic + sound), AVI/MJPEG video, power management profiles, cover art from FLAC/M4A/OGG
+AVI/MJPEG video, power management profiles, cover art from FLAC/M4A/OGG
 tags, internet radio, spectrum visualiser, Bluetooth A2DP, USB audio.
 
 ## Build and flash

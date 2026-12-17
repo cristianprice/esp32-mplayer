@@ -3,7 +3,7 @@
 #include "lvgl.h"
 #include "esp_err.h"
 
-/* Radial menu: eight round buttons arranged on a circle around the screen centre. */
+/* Radial menu: nine round buttons arranged on a circle around the screen centre. */
 lv_obj_t *ui_home_create(void);
 
 /* Brightness arc around the rim plus a "screen off after" roller. */
@@ -36,6 +36,13 @@ lv_obj_t *ui_wifi_create(void);
 
 /* Password entry (text box + on-screen keyboard) for the network picked in ui_wifi_create(). */
 lv_obj_t *ui_wifi_pass_create(void);
+
+/* Timer: set a duration (rollers or presets), then a countdown with a shrinking rim arc, pause and cancel. */
+lv_obj_t *ui_timer_create(void);
+/* Starts the background watcher that raises the "Time's up" alert over any screen. Call once, LVGL lock held. */
+void ui_timer_alert_init(void);
+/* Dismisses the alert if one is showing (stops sound and vibration); returns false if there was none. */
+bool ui_timer_alert_dismiss(void);
 
 /* Simple "coming soon" page with an icon and a title, for features not built yet. */
 lv_obj_t *ui_placeholder_create(const char *title, const char *symbol);

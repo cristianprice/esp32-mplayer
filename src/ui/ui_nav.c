@@ -22,6 +22,7 @@ static lv_obj_t *build(screen_id_t id)
     case SCREEN_PHOTOS:   return ui_photos_create();
     case SCREEN_PHOTO_VIEW: return ui_photo_view_create();
     case SCREEN_CLOCK:    return ui_clock_create();
+    case SCREEN_TIMER:    return ui_timer_create();
     }
     return NULL;
 }
@@ -40,9 +41,9 @@ void ui_nav_open(screen_id_t id)
     /* Last argument: delete the old screen once the animation is done (nothing to delete on first open) */
     lv_screen_load_anim(current, id == SCREEN_HOME ? LV_SCR_LOAD_ANIM_FADE_IN : LV_SCR_LOAD_ANIM_MOVE_LEFT, 250, 0,
                         old != NULL);
-    /* Settings: knob edits the focused control, e.g. a slider (edit mode).
+    /* Settings, password, timer: knob edits the focused control, e.g. a slider or roller (edit mode).
      * Menus and lists (home, Wi-Fi): knob moves the highlight between items (navigate mode). */
-    lv_group_set_editing(grp, id == SCREEN_SETTINGS || id == SCREEN_WIFI_PASS);
+    lv_group_set_editing(grp, id == SCREEN_SETTINGS || id == SCREEN_WIFI_PASS || id == SCREEN_TIMER);
 }
 
 void ui_nav_home(void)

@@ -16,6 +16,7 @@
 #include "ui.h"
 #include "clock.h"
 #include "audio.h"
+#include "countdown.h"
 
 void app_main(void)
 {
@@ -38,6 +39,7 @@ void app_main(void)
     if (audio_err != ESP_OK) ESP_LOGW("main", "Audio unavailable: %s", esp_err_to_name(audio_err));
     knob_start();
     clock_init();                                       /* time zone for the clock screen */
+    countdown_init();                                   /* timer engine, before the UI that uses it */
     ui_init();                                          /* needs display, touch and knob to exist */
     net_init();                                         /* after the UI so the status icon can show Wi-Fi state */
     report_print_all();

@@ -24,6 +24,8 @@ set(srcs
     clock/clock.c           # time zone + SNTP
     ui/ui_photos.c          # photo frame screen
     ui/ui_clock.c           # clock screen
+    timer/countdown.c       # countdown timer engine
+    ui/ui_timer.c           # timer screen + alert
     ui/ui_ftp.c             # FTP on/off screen
     net/net.c               # Wi-Fi station manager
     ui/ui_placeholder.c     # "coming soon" screens
@@ -34,6 +36,6 @@ set(srcs
 # REQUIRES lists the ESP-IDF components these files use; managed components (LVGL, LCD/touch drivers)
 # come from idf_component.yml.
 idf_component_register(SRCS ${srcs}
-                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio
-                       REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif
+                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer
+                       REQUIRES esp_timer nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif
                                 esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

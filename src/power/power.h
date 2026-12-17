@@ -26,6 +26,7 @@ typedef enum {
     POWER_ACT_AUDIO,    /* a track is loading, playing or paused (I2S running) */
     POWER_ACT_VIDEO,    /* video playback: needs the full clock */
     POWER_ACT_NET,      /* FTP server running or Wi-Fi scan in progress */
+    POWER_ACT_BT,       /* Bluetooth stack running: the controller cannot sleep with the chip */
     POWER_ACT_COUNT
 } power_activity_t;
 

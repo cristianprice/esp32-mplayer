@@ -1,6 +1,7 @@
 #pragma once
 /*
- * Status bar feature: two small icons at the top of the round screen on every screen:
+ * Status bar feature: small icons at the top of the round screen on every screen:
+ *   - Bluetooth, only while a phone is connected (left of the Wi-Fi icon)
  *   - network (Wi-Fi) state with signal strength
  *   - battery level on battery power, a charge symbol on USB power (level unreadable then)
  * Battery is measured with the ADC; Wi-Fi state is pushed in by the (future) network module.
@@ -26,6 +27,13 @@ void status_set_network(net_state_t state, int rssi_dbm);
 
 /* Registers what happens when the user taps the network icon (used to open the Wi-Fi screen). */
 void status_on_network_tap(void (*handler)(void));
+
+/* Called by the Bluetooth module when a phone connects or disconnects: shows or hides the Bluetooth icon.
+ * Safe to call from any task (it takes the LVGL lock itself). */
+void status_set_bluetooth(bool connected);
+
+/* Registers what happens when the user taps the Bluetooth icon (used to open the Bluetooth screen). */
+void status_on_bluetooth_tap(void (*handler)(void));
 
 /* Last measured battery level; -1 when unknown (USB powered or no valid ADC reading). */
 int status_battery_percent(void);

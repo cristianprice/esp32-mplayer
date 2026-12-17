@@ -39,7 +39,10 @@ static bool on_usb;                        /* rail is fed from USB: battery is c
 /* ---- Icons ---- */
 static lv_obj_t *net_icon;
 static lv_obj_t *bat_icon;
+static lv_obj_t *bt_icon;
 static void (*tap_handler)(void);   /* set by status_on_network_tap */
+static void (*bt_tap_handler)(void);   /* set by status_on_bluetooth_tap */
+static bool bt_connected;
 static net_state_t net_state = NET_OFF;
 static int net_rssi;
 
@@ -153,6 +156,23 @@ void status_on_network_tap(void (*handler)(void))
     tap_handler = handler;
 }
 
+static void bt_tap_cb(lv_event_t *e)
+{
+    if (bt_tap_handler) bt_tap_handler();
+}
+
+void status_on_bluetooth_tap(void (*handler)(void))
+{
+    bt_tap_handler = handler;
+}
+
+/* Shows the Bluetooth icon only while a phone is connected */
+static void refresh_bluetooth(void)
+{
+    if (bt_connected) lv_obj_remove_flag(bt_icon, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(bt_icon, LV_OBJ_FLAG_HIDDEN);
+}
+
 esp_err_t status_init(void)
 {
     /* ADC setup. If it fails the battery icon shows "USB" (no reading). */
@@ -185,6 +205,15 @@ esp_err_t status_init(void)
     lv_obj_add_event_cb(net_icon, net_tap_cb, LV_EVENT_CLICKED, NULL);
     bat_icon = lv_label_create(top);
     lv_obj_align(bat_icon, LV_ALIGN_TOP_MID, 22, 8);
+    /* Bluetooth: left of the Wi-Fi icon, same orange as a strong Wi-Fi signal; tap opens the Bluetooth screen */
+    bt_icon = lv_label_create(top);
+    lv_label_set_text(bt_icon, LV_SYMBOL_BLUETOOTH);
+    lv_obj_set_style_text_color(bt_icon, lv_color_hex(0xFF8C00), 0);
+    lv_obj_align(bt_icon, LV_ALIGN_TOP_MID, -58, 9);
+    lv_obj_add_flag(bt_icon, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(bt_icon, 12);
+    lv_obj_add_event_cb(bt_icon, bt_tap_cb, LV_EVENT_CLICKED, NULL);
+    refresh_bluetooth();
 
     refresh_network();
     battery_timer_cb(NULL);   /* first reading right away, then every BAT_POLL_MS */
@@ -202,6 +231,14 @@ void status_set_network(net_state_t state, int rssi_dbm)
     net_state = state;
     net_rssi = rssi_dbm;
     if (net_icon) refresh_network();
+    lvgl_port_unlock();
+}
+
+void status_set_bluetooth(bool connected)
+{
+    lvgl_port_lock(0);   /* called from the Bluetooth stack's task */
+    bt_connected = connected;
+    if (bt_icon) refresh_bluetooth();
     lvgl_port_unlock();
 }
 

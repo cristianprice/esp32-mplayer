@@ -34,11 +34,14 @@ set(srcs
     settings/settings.c     # persistent settings (NVS)
     status/status.c         # network + battery icons
     power/idle.c            # dim / screen-off on inactivity
-    power/power.c)          # CPU frequency scaling, light sleep, load logging
+    power/power.c           # CPU frequency scaling, light sleep, load logging
+    radio/stream.c          # internet radio download + ICY metadata
+    radio/stations.c        # station list (radio.json on the SD card)
+    ui/ui_radio.c)          # radio station list + player
 
 # REQUIRES lists the ESP-IDF components these files use; managed components (LVGL, LCD/touch drivers)
 # come from idf_component.yml.
 idf_component_register(SRCS ${srcs}
-                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer video
-                       REQUIRES esp_timer esp_pm esp_driver_jpeg nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif
+                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer video radio
+                       REQUIRES esp_timer esp_pm esp_http_client esp-tls mbedtls esp_driver_jpeg nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif
                                 esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

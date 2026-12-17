@@ -35,6 +35,9 @@ void ui_video_open(const char *path, screen_id_t back);
 
 /* Clock: digital time and date (synced over Wi-Fi) with a seconds arc. */
 lv_obj_t *ui_clock_create(void);
+/* Internet radio: station list from radio.json, and the player for the station picked there. */
+lv_obj_t *ui_radio_create(void);
+lv_obj_t *ui_radio_play_create(void);
 
 /* FTP: on/off switch, the address to connect to, and a security warning. */
 lv_obj_t *ui_ftp_create(void);

@@ -16,7 +16,11 @@
  * Play queue: starting a track queues every playable file of its folder, in the same order as the
  * Library list (folders first, then names ignoring case). When a track ends the next one starts
  * automatically; at the end of the folder playback stops.
+ *
+ * Alarm: audio_alarm() (used by the countdown timer) stops the music and plays a generated beep
+ * pattern instead, until the next request (normally audio_stop()) or ALARM_MAX_S.
  */
+#include <math.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -55,12 +59,24 @@
 #define RESTART_AFTER  3            /* seconds after which "previous" restarts the track instead */
 #define PATH_BYTES     352          /* full path: folder (up to 256) + "/" + file name (up to 95) */
 
+/* Alarm sound: ALARM_BEEPS beeps of ALARM_HZ, ALARM_BEEP_MS long and ALARM_STEP_MS apart, repeated every
+ * ALARM_CYCLE_MS. A 22.05 kHz output rate is plenty for a 1.76 kHz tone. */
+#define ALARM_RATE     22050
+#define ALARM_HZ       1760.0f
+#define ALARM_BEEPS    3
+#define ALARM_BEEP_MS  150
+#define ALARM_STEP_MS  250
+#define ALARM_CYCLE_MS 1500
+#define ALARM_RAMP_MS  5            /* fade in/out per beep, so the tone starts and ends without a click */
+#define ALARM_MAX_S    60           /* safety stop if nobody calls audio_stop() */
+
 /* What a request asks the audio task to do */
 typedef enum {
     REQ_STOP,       /* stop playback, keep the current track for a later replay */
     REQ_PLAY,       /* play `path` and queue the rest of its folder */
     REQ_NEXT,       /* skip to the next queued track */
     REQ_PREVIOUS,   /* restart the track, or go to the previous one in its first seconds */
+    REQ_ALARM,      /* stop the music and beep until the next request */
 } request_type_t;
 
 typedef struct {
@@ -199,6 +215,14 @@ void audio_previous(void)
     request_t request = {.type = REQ_PREVIOUS};
     atomic_store(&paused, false);
     send(&request, false);
+}
+
+void audio_alarm(void)
+{
+    if (!requests) return;
+    request_t request = {.type = REQ_ALARM};
+    atomic_store(&paused, false);
+    send(&request, true);
 }
 
 void audio_pause(bool pause)
@@ -405,6 +429,55 @@ done:
     return ok;
 }
 
+/* Envelope (0..1) of the alarm beep pattern at `ms_x10` tenths of a millisecond into the current cycle:
+ * 0 between beeps, 1 inside a beep, with short linear ramps at both ends of each beep */
+static float alarm_envelope(unsigned ms_x10)
+{
+    float ms = ms_x10 / 10.0f;
+    for (int b = 0; b < ALARM_BEEPS; b++) {
+        float t = ms - b * ALARM_STEP_MS;   /* time into beep b */
+        if (t < 0 || t >= ALARM_BEEP_MS) continue;
+        float ramp = fminf(t, ALARM_BEEP_MS - t) / ALARM_RAMP_MS;
+        return ramp < 1.0f ? ramp : 1.0f;
+    }
+    return 0.0f;
+}
+
+/* Plays the alarm beep pattern until a new request arrives or ALARM_MAX_S have passed. The samples are
+ * generated one DMA block at a time; the volume is re-read for every block so the knob still works. */
+static void play_alarm(void)
+{
+    static int16_t block[DMA_FRAMES * 2];   /* one block of 16-bit stereo; static: off the task stack */
+    i2s_chan_handle_t tx = NULL;
+    bool enabled = false;
+    if (configure_output(&tx, ALARM_RATE) != ESP_OK || i2s_channel_enable(tx) != ESP_OK) goto done;
+    enabled = true;
+    gpio_set_level(PIN_PA_CTRL, 1);
+
+    const float step = 2.0f * (float)M_PI * ALARM_HZ / ALARM_RATE;   /* phase advance per sample */
+    const unsigned cycle = ALARM_RATE * ALARM_CYCLE_MS / 1000;       /* samples per pattern cycle */
+    float phase = 0;
+    unsigned pos = 0;   /* sample index within the cycle */
+    for (uint32_t written = 0; written < ALARM_RATE * ALARM_MAX_S && !interrupted(); written += DMA_FRAMES) {
+        /* Same loudness rule as music: gain is volume squared, out of 10000; half of full scale at most */
+        float amplitude = 16384.0f * audio_volume() * audio_volume() / 10000.0f;
+        for (int i = 0; i < DMA_FRAMES; i++) {
+            float env = alarm_envelope(pos * 10000ULL / ALARM_RATE);   /* position in tenths of a ms */
+            int16_t v = (int16_t)(amplitude * env * sinf(phase));
+            block[2 * i] = block[2 * i + 1] = v;   /* same sample on both channels */
+            phase += step;
+            if (phase > 2.0f * (float)M_PI) phase -= 2.0f * (float)M_PI;
+            if (++pos >= cycle) pos = 0;
+        }
+        if (i2s_channel_write(tx, block, sizeof(block), NULL, 200) != ESP_OK) break;
+    }
+
+done:
+    gpio_set_level(PIN_PA_CTRL, 0);
+    if (enabled) i2s_channel_disable(tx);
+    if (tx) i2s_del_channel(tx);
+}
+
 /* Builds the play queue from the playable files in the folder holding `path` and points it at `path`.
  * The folder listing is reused as the queue: the playable entries are packed to the front of it. */
 static void build_queue(const char *path)
@@ -488,6 +561,12 @@ static void audio_task(void *arg)
     static char path[PATH_BYTES];
     for (;;) {
         xQueueReceive(requests, &request, portMAX_DELAY);
+        if (request.type == REQ_ALARM) {
+            /* The music (if any) was interrupted by this request and is not resumed afterwards */
+            atomic_store(&state, AUDIO_IDLE);
+            play_alarm();
+            continue;
+        }
         unsigned id;
         audio_state_t previous = atomic_load(&state);
         if (!resolve(&request, path, &id)) {

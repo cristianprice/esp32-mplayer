@@ -25,6 +25,8 @@ void audio_stop(void);
 void audio_next(void);
 /* Restarts the track after its first 3 seconds, otherwise goes to the previous one. */
 void audio_previous(void);
+/* Stops the music and beeps (timer alarm) until audio_stop() or another request, at most 60 s. */
+void audio_alarm(void);
 /* Pauses (true) or resumes (false) the current track; the amplifier is muted while paused. */
 void audio_pause(bool pause);
 audio_state_t audio_state(void);

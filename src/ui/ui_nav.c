@@ -62,14 +62,14 @@ lv_obj_t *ui_nav_add_back_button(lv_obj_t *screen)
 
 lv_obj_t *ui_nav_add_back_button_to(lv_obj_t *screen, screen_id_t target)
 {
-    /* Placed near the bottom centre, where the round display still has width for it */
     lv_obj_t *b = lv_button_create(screen);
-    lv_obj_set_size(b, 56, 40);
-    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -14);
+    lv_obj_set_size(b, 76, 48);
+    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -22);
+    lv_obj_set_ext_click_area(b, 6);
     lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
     theme_button(b);
     lv_obj_t *l = lv_label_create(b);
-    lv_label_set_text(l, LV_SYMBOL_LEFT);
+    lv_label_set_text(l, LV_SYMBOL_LEFT " Back");
     lv_obj_center(l);
     lv_obj_add_event_cb(b, back_cb, LV_EVENT_CLICKED, (void *)(intptr_t)target);
     return b;

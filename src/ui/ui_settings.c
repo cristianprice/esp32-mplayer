@@ -122,7 +122,7 @@ lv_obj_t *ui_settings_create(void)
     lv_obj_t *sd_label = lv_label_create(scr);
     lv_obj_set_style_text_color(sd_label, THEME_DIM, 0);
     lv_label_set_text(sd_label, sd);
-    lv_obj_align(sd_label, LV_ALIGN_CENTER, 0, 104);
+    lv_obj_align(sd_label, LV_ALIGN_CENTER, 0, 100);
 
     ui_nav_add_back_button(scr);
     return scr;

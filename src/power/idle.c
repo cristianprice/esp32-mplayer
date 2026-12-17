@@ -43,7 +43,12 @@ static void set_state(screen_state_t s)
 /* The shield stays visible until the finger that woke the screen is lifted, then gets out of the way */
 static void shield_cb(lv_event_t *e)
 {
-    if (lv_event_get_code(e) == LV_EVENT_RELEASED && state == SCREEN_ON) lv_obj_add_flag(shield, LV_OBJ_FLAG_HIDDEN);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        set_state(SCREEN_ON);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        lv_obj_add_flag(shield, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 
 /* Runs every 200 ms and compares the time since the last touch/knob activity with the timeout */
@@ -67,7 +72,9 @@ void idle_init(lv_display_t *disp)
     lv_obj_remove_style_all(shield);                       /* invisible: no background or border */
     lv_obj_set_size(shield, LV_PCT(100), LV_PCT(100));
     lv_obj_add_flag(shield, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(shield, shield_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(shield, shield_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(shield, shield_cb, LV_EVENT_PRESS_LOST, NULL);
     lv_timer_create(tick_cb, 200, NULL);
 }
 

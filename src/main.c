@@ -17,6 +17,7 @@
 #include "clock.h"
 #include "audio.h"
 #include "countdown.h"
+#include "power.h"
 
 void app_main(void)
 {
@@ -38,6 +39,7 @@ void app_main(void)
     esp_err_t audio_err = audio_init();
     if (audio_err != ESP_OK) ESP_LOGW("main", "Audio unavailable: %s", esp_err_to_name(audio_err));
     knob_start();
+    power_init();                                       /* after the knob (its pins are wake-up sources) */
     clock_init();                                       /* time zone for the clock screen */
     countdown_init();                                   /* timer engine, before the UI that uses it */
     ui_init();                                          /* needs display, touch and knob to exist */

@@ -36,6 +36,7 @@ esp_err_t settings_init(void)
         if (nvs_get_u32(h, "bright", &v) == ESP_OK && v >= 5 && v <= 100) cur.brightness = v;
         if (nvs_get_u32(h, "timeout", &v) == ESP_OK && v <= 3600) cur.screen_timeout_s = v;
         if (nvs_get_u32(h, "timer", &v) == ESP_OK && v >= 1 && v < 24 * 3600) cur.timer_s = v;
+        if (nvs_get_u32(h, "power", &v) == ESP_OK && v <= 2) cur.power_mode = v;
         nvs_close(h);
     }
     return ESP_OK;
@@ -63,4 +64,11 @@ void settings_set_timer(uint32_t seconds)
     if (seconds == cur.timer_s) return;   /* unchanged: skip the flash write */
     cur.timer_s = seconds;
     save_u32("timer", seconds);
+}
+
+void settings_set_power_mode(uint8_t mode)
+{
+    if (mode == cur.power_mode) return;
+    cur.power_mode = mode;
+    save_u32("power", mode);
 }

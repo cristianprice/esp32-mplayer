@@ -21,3 +21,11 @@ CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
+
+# Power management (src/power/power.c): dynamic CPU frequency scaling + automatic light sleep when idle.
+# Tickless idle lets FreeRTOS sleep across idle periods instead of waking every tick; run-time stats feed
+# the CPU load log. Light sleep is kept off while USB is connected so the console and flashing keep working.
+CONFIG_PM_ENABLE=y
+CONFIG_FREERTOS_USE_TICKLESS_IDLE=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y

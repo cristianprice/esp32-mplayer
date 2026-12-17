@@ -51,11 +51,16 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Photos**: list of the JPEG files in `/pic` on the SD card; pick one to view it (prev/next buttons, tap
   for next) or start a slideshow (6 s per photo;
   decoded with esp_jpeg, large photos are downscaled while decoding; JPEG only).
+- **Video**: Motion-JPEG `.avi` (frame rate from the header, audio ignored) and raw `.mjpeg`/`.mjpg`
+  (25 fps), listed from `/video` and `/mjpeg` or opened from the Library. Decoded by the S31's hardware JPEG
+  codec into double-buffered RGB565; late frames are skipped to keep time. Tap shows/hides play/pause and
+  Back; music is paused while a video plays. Frames are not scaled, so encode at 360x360, e.g.
+  `ffmpeg -i in.mp4 -vf "scale=360:360:force_original_aspect_ratio=decrease,pad=360:360:(ow-iw)/2:(oh-ih)/2" -c:v mjpeg -q:v 5 -an out.avi`.
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-AVI/MJPEG video, power management profiles, cover art from FLAC/M4A/OGG
+Video soundtrack, power management profiles, cover art from FLAC/M4A/OGG
 tags, internet radio, spectrum visualiser, Bluetooth A2DP, USB audio.
 
 ## Build and flash

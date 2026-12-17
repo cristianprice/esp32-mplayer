@@ -64,12 +64,21 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   codec into double-buffered RGB565; late frames are skipped to keep time. Tap shows/hides play/pause and
   Back; music is paused while a video plays. Frames are not scaled, so encode at 360x360, e.g.
   `ffmpeg -i in.mp4 -vf "scale=360:360:force_original_aspect_ratio=decrease,pad=360:360:(ow-iw)/2:(oh-ih)/2" -c:v mjpeg -q:v 5 -an out.avi`.
+- **Internet radio**: stations grouped by genre, read from `/sdcard/radio.json` (created with chill, rock and
+  mixed defaults on first use; edit it over FTP). MP3, AAC/AAC+, OGG and FLAC streams over HTTP or HTTPS,
+  redirects followed, song title shown from ICY metadata. A 192 KB buffer absorbs network hiccups (rim arc
+  shows its fill); playback starts after 48 KB and drops reconnect automatically. Wi-Fi power save is off
+  while streaming. Format:
+
+  ```json
+  [ {"name": "SomaFM Groove Salad", "genre": "Chill", "url": "http://ice1.somafm.com/groovesalad-128-mp3"} ]
+  ```
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-Video soundtrack, cover art from FLAC/M4A/OGG
-tags, internet radio, spectrum visualiser, Bluetooth A2DP, USB audio.
+Video soundtrack, cover art from FLAC/M4A/OGG tags, spectrum visualiser, Bluetooth A2DP (sink: phone plays
+through the device; source: device plays to Bluetooth headphones), USB audio.
 
 ## Build and flash
 
@@ -88,4 +97,4 @@ cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
 ## Source layout
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
-`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `clock`, `ui`, `diag`.
+`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `radio`, `clock`, `ui`, `diag`.

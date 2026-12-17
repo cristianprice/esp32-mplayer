@@ -34,8 +34,11 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Wi-Fi**: scan, select network, on-screen keyboard for the password, credentials saved, auto-reconnect.
 - **FTP server**: anonymous read/write on the SD card (passive and active modes), switched on/off from the
   FTP screen (off by default).
-- **Library and MP3 playback**: browse the SD card and tap an MP3 to play it through the onboard DAC.
-  Now Playing shows embedded JPEG or PNG cover art behind the pause, resume, and stop controls.
+- **Library and audio playback**: browse the SD card and tap a track to play it through the onboard DAC.
+  Supported: MP3, AAC (`.aac`), M4A (AAC/ALAC, `moov` before `mdat` only), FLAC, WAV (PCM/ADPCM/G.711,
+  8-32 bit), OGG Vorbis and Opus (`.ogg`, `.oga`, `.opus`). The other playable files of the folder are
+  queued in Library order and play one after another; Now Playing has previous, play/pause, stop and next
+  and shows the queue position. Embedded ID3 JPEG or PNG cover art is shown behind the controls.
   During playback the knob adjusts volume and wakes the screen if needed. Connect headphones at a low
   volume before starting playback.
 - **Clock**: digital time and date with a seconds arc; time set via SNTP (time zone EET/EEST) once Wi-Fi
@@ -47,15 +50,21 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 ## Planned
 
-Timer (haptic + sound), AVI/MJPEG video, power management profiles, playback queue and more audio formats
-(OGG/WAV/FLAC/AAC/Opus), internet radio, spectrum visualiser, Bluetooth A2DP,
-USB audio.
+Timer (haptic + sound), AVI/MJPEG video, power management profiles, cover art from FLAC/M4A/OGG
+tags, internet radio, spectrum visualiser, Bluetooth A2DP, USB audio.
 
 ## Build and flash
 
 ```
 pio run                                        # incremental build
 pio run -t upload --upload-port /dev/ttyACM0   # flash (USB-C notch down)
+```
+
+Host tests for the platform-independent audio code:
+
+```
+cc -Isrc/audio tests/id3_cover_test.c src/audio/id3_cover.c && ./a.out
+cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
 ```
 
 ## Source layout

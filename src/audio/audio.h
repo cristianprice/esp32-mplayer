@@ -24,6 +24,11 @@ esp_err_t audio_play(const char *path);
 esp_err_t audio_play_stream(const char *url);
 /* True if the current (or last) track is a radio stream rather than a file. */
 bool audio_is_stream(void);
+/* Plays the audio a phone streams over Bluetooth (bt.c) through the DAC, replacing whatever was playing.
+ * Called by bt.c when the phone starts sending; playback ends by itself when the phone stops. */
+esp_err_t audio_play_bt(void);
+/* True if the current (or last) track is Bluetooth audio from a phone. */
+bool audio_is_bt(void);
 /* Stops playback; the current track is remembered so it can be played again. */
 void audio_stop(void);
 /* Skips to the next queued track; does nothing on the last one. */
@@ -46,3 +51,5 @@ unsigned audio_elapsed_seconds(void);
 int audio_volume(void);
 /* Changes the volume by 5 % per knob detent (positive = louder); returns the new level. */
 int audio_adjust_volume(int detents);
+/* Sets the volume in percent (clamped to 0..100); used when the phone's volume slider moves. */
+void audio_set_volume(int percent);

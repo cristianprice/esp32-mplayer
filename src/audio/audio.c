@@ -21,6 +21,11 @@
  * task into a PSRAM ring buffer; this task reads from that buffer (source_read), waiting for STREAM_PREBUFFER
  * bytes first, and picks the decoder from the stream's Content-Type. Streams have no queue.
  *
+ * Bluetooth speaker: audio_play_bt() plays the PCM a phone sends over A2DP (bt.c decodes it into a ring
+ * buffer). It goes through the same I2S/volume path; it ends when the phone stops sending or another request
+ * arrives. The audio clocks of phone and DAC drift slightly apart, so play_bt() keeps the buffer level in
+ * a band (see BT_*): it refills before (re)starting and drops a little audio when the buffer runs too full.
+ *
  * Alarm: audio_alarm() (used by the countdown timer) stops the music and plays a generated beep
  * pattern instead, until the next request (normally audio_stop()) or ALARM_MAX_S.
  */
@@ -51,6 +56,7 @@
 #include "freertos/task.h"
 #include "audio.h"
 #include "audio_art.h"
+#include "bt.h"
 #include "library.h"
 #include "pcm.h"
 #include "pins.h"
@@ -76,6 +82,14 @@
 #define ALARM_RAMP_MS  5            /* fade in/out per beep, so the tone starts and ends without a click */
 #define ALARM_MAX_S    60           /* safety stop if nobody calls audio_stop() */
 
+/* Bluetooth input: playback starts once BT_PREBUFFER_MS of audio is buffered (and restarts that way after
+ * running dry). Above BT_HIGH_PERCENT of the buffer the phone is sending faster than the DAC plays, and
+ * BT_TRIM_MS of audio is dropped to bring the delay back down. */
+#define BT_PREBUFFER_MS 120
+#define BT_HIGH_PERCENT 75
+#define BT_TRIM_MS      20
+#define BT_CHUNK        4096         /* PCM bytes moved per write (~23 ms at 44.1 kHz stereo) */
+
 /* What a request asks the audio task to do */
 typedef enum {
     REQ_STOP,       /* stop playback, keep the current track for a later replay */
@@ -84,6 +98,7 @@ typedef enum {
     REQ_PREVIOUS,   /* restart the track, or go to the previous one in its first seconds */
     REQ_ALARM,      /* stop the music and beep until the next request */
     REQ_STREAM,     /* play the internet radio stream at `path` (a URL); no queue */
+    REQ_BT,         /* play the audio a phone sends over Bluetooth, until it stops */
 } request_type_t;
 
 typedef struct {
@@ -124,7 +139,9 @@ static atomic_bool paused;                /* set by the UI, honoured by the deco
 static atomic_uint elapsed;               /* seconds played of the current track */
 static atomic_uint serial;                /* last track id handed out; ids start at 1 */
 static atomic_int queue_index, queue_count;
-static atomic_bool streaming;             /* the current/last track is a radio stream, not a file */
+/* What the current (or last) track comes from; decides which screen shows it */
+typedef enum { SRC_FILE, SRC_STREAM, SRC_BT } source_kind_t;
+static atomic_int source_kind;            /* source_kind_t */
 
 /* Current track (path + id) shown by the UI. Written by both the UI (audio_play) and the audio task
  * (auto-advance, next/previous), so it is guarded by a mutex. */
@@ -199,7 +216,7 @@ esp_err_t audio_play(const char *path)
     memcpy(request.path, path, len + 1);
     request.id = atomic_fetch_add(&serial, 1) + 1;
     atomic_store(&paused, false);
-    atomic_store(&streaming, false);
+    atomic_store(&source_kind, SRC_FILE);
     /* Publish the track right away so the Now Playing screen shows the new title immediately,
      * not only once the audio task has picked the request up */
     set_track(path, request.id);
@@ -217,7 +234,7 @@ esp_err_t audio_play_stream(const char *url)
     memcpy(request.path, url, len + 1);
     request.id = atomic_fetch_add(&serial, 1) + 1;
     atomic_store(&paused, false);
-    atomic_store(&streaming, true);
+    atomic_store(&source_kind, SRC_STREAM);
     set_track(url, request.id);
     send(&request, true);
     return ESP_OK;
@@ -225,7 +242,25 @@ esp_err_t audio_play_stream(const char *url)
 
 bool audio_is_stream(void)
 {
-    return atomic_load(&streaming);
+    return atomic_load(&source_kind) == SRC_STREAM;
+}
+
+esp_err_t audio_play_bt(void)
+{
+    if (!requests) return ESP_ERR_INVALID_STATE;
+    request_t request = {.type = REQ_BT};
+    strlcpy(request.path, "Bluetooth", sizeof(request.path));
+    request.id = atomic_fetch_add(&serial, 1) + 1;
+    atomic_store(&paused, false);
+    atomic_store(&source_kind, SRC_BT);
+    set_track(request.path, request.id);
+    send(&request, true);
+    return ESP_OK;
+}
+
+bool audio_is_bt(void)
+{
+    return atomic_load(&source_kind) == SRC_BT;
 }
 
 void audio_stop(void)
@@ -292,6 +327,11 @@ int audio_adjust_volume(int detents)
     level = level < 0 ? 0 : level > 100 ? 100 : level;
     atomic_store(&volume, level);
     return level;
+}
+
+void audio_set_volume(int percent)
+{
+    atomic_store(&volume, percent < 0 ? 0 : percent > 100 ? 100 : percent);
 }
 
 /* True when the UI has posted a request the audio task has not handled yet */
@@ -533,6 +573,80 @@ done:
     return ok;
 }
 
+/* Plays the phone's Bluetooth audio (decoded PCM from bt.c) until the phone stops sending and the buffer is
+ * empty, or a new request arrives. Returns true if the phone simply stopped, false on an error or when
+ * interrupted. A change of the phone's audio format also ends it; the caller then starts over. */
+static bool play_bt(void)
+{
+    static uint8_t in[BT_CHUNK];   /* static: off the task stack */
+    unsigned rate = bt_sink_rate(), channels = bt_sink_channels();
+    size_t frame_bytes = 2 * channels;
+    size_t bytes_per_ms = rate * frame_bytes / 1000;
+    int16_t *stereo = heap_caps_malloc(BT_CHUNK / frame_bytes * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    i2s_chan_handle_t tx = NULL;
+    bool ok = false, enabled = false, buffering = true;
+    uint64_t frames_played = 0;
+    int peak = 0;   /* loudest output sample, for the end-of-play log line */
+    if (!stereo || configure_output(&tx, rate) != ESP_OK || i2s_channel_enable(tx) != ESP_OK) goto done;
+    enabled = true;
+    ESP_LOGI(TAG, "Playing Bluetooth audio: %u Hz, %u channel(s)", rate, channels);
+
+    while (!interrupted()) {
+        if (bt_sink_rate() != rate || bt_sink_channels() != channels) break;   /* reformatted: restart */
+        size_t have = bt_sink_buffered();
+        if (!bt_sink_active() && !have) {
+            ok = true;   /* the phone stopped and everything it sent has been played */
+            break;
+        }
+        if (!wait_while_paused()) break;
+        if (buffering) {
+            /* Gather a little audio first so the DAC is not starved by the next radio hiccup. The DAC plays
+             * silence meanwhile (auto clear), so it stays clocked and unmuting later does not pop. */
+            if (have < BT_PREBUFFER_MS * bytes_per_ms && bt_sink_active()) {
+                set_state(AUDIO_LOADING);
+                vTaskDelay(pdMS_TO_TICKS(10));
+                continue;
+            }
+            buffering = false;
+        }
+        if (have > bt_sink_capacity() * BT_HIGH_PERCENT / 100) {
+            /* The phone's clock runs a little faster than ours: drop a few ms to keep the delay bounded */
+            size_t trim = BT_TRIM_MS * bytes_per_ms;
+            while (trim) {
+                size_t got = bt_sink_read(in, trim < sizeof(in) ? trim : sizeof(in), 0);
+                if (!got) break;
+                trim -= got < trim ? got : trim;
+            }
+        }
+        size_t got = bt_sink_read(in, sizeof(in), 50);
+        if (!got) {
+            if (bt_sink_active()) buffering = true;   /* ran dry while the phone still plays: refill */
+            continue;
+        }
+        size_t frames = got / frame_bytes;
+        int gain = audio_volume() * audio_volume();
+        size_t bytes = pcm_to_stereo16(in, frames, channels, 16, gain, stereo);
+        for (size_t i = 0; i < frames * 2; i++) {
+            int a = stereo[i] < 0 ? -stereo[i] : stereo[i];
+            if (a > peak) peak = a;
+        }
+        gpio_set_level(PIN_PA_CTRL, 1);
+        set_state(AUDIO_PLAYING);
+        if (i2s_channel_write(tx, stereo, bytes, NULL, 200) != ESP_OK) goto done;
+        frames_played += frames;
+        atomic_store(&elapsed, frames_played / rate);
+    }
+
+done:
+    ESP_LOGI(TAG, "Bluetooth audio ended: %llu frames played, peak %d, volume %d", frames_played, peak,
+             audio_volume());
+    gpio_set_level(PIN_PA_CTRL, 0);
+    if (enabled) i2s_channel_disable(tx);
+    if (tx) i2s_del_channel(tx);
+    heap_caps_free(stereo);
+    return ok;
+}
+
 /* Envelope (0..1) of the alarm beep pattern at `ms_x10` tenths of a millisecond into the current cycle:
  * 0 between beeps, 1 inside a beep, with short linear ramps at both ends of each beep */
 static float alarm_envelope(unsigned ms_x10)
@@ -637,7 +751,7 @@ static bool resolve(const request_t *request, char *path, unsigned *id)
     int index = atomic_load(&queue_index);
     switch (request->type) {
     case REQ_PLAY:
-        atomic_store(&streaming, false);
+        atomic_store(&source_kind, SRC_FILE);
         build_queue(request->path);
         strlcpy(path, request->path, PATH_BYTES);
         *id = request->id;
@@ -647,7 +761,7 @@ static bool resolve(const request_t *request, char *path, unsigned *id)
         return true;
     case REQ_STREAM:
         /* A stream has no queue: next/previous do nothing while it plays */
-        atomic_store(&streaming, true);
+        atomic_store(&source_kind, SRC_STREAM);
         atomic_store(&queue_count, 0);
         atomic_store(&queue_index, 0);
         strlcpy(path, request->path, PATH_BYTES);
@@ -679,6 +793,19 @@ static void audio_task(void *arg)
             /* The music (if any) was interrupted by this request and is not resumed afterwards */
             set_state(AUDIO_IDLE);
             play_alarm();
+            continue;
+        }
+        if (request.type == REQ_BT) {
+            /* Drop audio that piled up before playback was requested, then play until the phone stops */
+            bt_sink_flush();
+            atomic_store(&queue_count, 0);
+            atomic_store(&queue_index, 0);
+            atomic_store(&elapsed, 0);
+            set_state(AUDIO_LOADING);
+            /* A format change (or a failed I2S start) ends play_bt() early; retry a few times, then give up */
+            for (int tries = 0; tries < 5 && !play_bt() && !interrupted() && bt_sink_active(); tries++)
+                vTaskDelay(pdMS_TO_TICKS(50));
+            if (!interrupted()) set_state(AUDIO_IDLE);
             continue;
         }
         unsigned id;

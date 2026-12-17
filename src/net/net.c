@@ -10,6 +10,7 @@
 #include "net.h"
 #include "status.h"
 #include "report.h"
+#include "power.h"
 #include "clock.h"
 
 static const char *TAG = "net";
@@ -119,7 +120,10 @@ static int by_rssi(const void *a, const void *b)
 int net_scan(net_ap_t *out, int max)
 {
     /* Blocking scan; the result list is allocated by us from PSRAM-friendly heap and freed below */
-    if (esp_wifi_scan_start(NULL, true) != ESP_OK) return 0;
+    power_activity(POWER_ACT_NET, true);   /* keep the CPU fast and awake for the few seconds the scan takes */
+    esp_err_t scan_err = esp_wifi_scan_start(NULL, true);
+    power_activity(POWER_ACT_NET, false);
+    if (scan_err != ESP_OK) return 0;
     uint16_t n = 0;
     esp_wifi_scan_get_ap_num(&n);
     if (n > 24) n = 24;   /* plenty for a small round list */

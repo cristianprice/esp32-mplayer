@@ -18,6 +18,7 @@
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "ftp_server.h"
+#include "power.h"
 
 static const char *TAG = "ftp";
 
@@ -463,6 +464,7 @@ esp_err_t ftp_start(void)
     }
     listen_fd = fd;
     running = true;
+    power_activity(POWER_ACT_NET, true);   /* transfers need full speed and a CPU that answers packets promptly */
     xTaskCreate(listener, "ftp_listen", 4096, NULL, 5, &listener_task);
     ESP_LOGI(TAG, "FTP server started on port %d", PORT);
     return ESP_OK;
@@ -471,6 +473,7 @@ esp_err_t ftp_start(void)
 void ftp_stop(void)
 {
     if (!running) return;
+    power_activity(POWER_ACT_NET, false);
     running = false;   /* the listener and client tasks notice within about a second and clean up */
     ESP_LOGI(TAG, "FTP server stopping");
 }

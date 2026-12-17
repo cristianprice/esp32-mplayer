@@ -50,6 +50,7 @@
 #include "library.h"
 #include "pcm.h"
 #include "pins.h"
+#include "power.h"
 
 #define READ_BYTES     (32 * 1024)  /* file bytes read from the SD card per chunk */
 #define DECODE_BYTES   (16 * 1024)  /* initial decoder output buffer; grown on demand (e.g. 24-bit FLAC blocks) */
@@ -104,6 +105,14 @@ static QueueHandle_t requests;
 
 /* Shared state, written by one side and read by the other; atomics so no lock is needed */
 static atomic_int state;                  /* audio_state_t, written by the audio task */
+
+/* Every state change goes through here so the power manager knows when the I2S stream is live:
+ * while a track is loading, playing or paused (the task keeps feeding silence) light sleep is blocked. */
+static void set_state(audio_state_t s)
+{
+    atomic_store(&state, s);
+    power_activity(POWER_ACT_AUDIO, s == AUDIO_PLAYING || s == AUDIO_LOADING || s == AUDIO_PAUSED);
+}
 static atomic_int volume = 15;            /* 0..100 %, low default to protect headphone listeners */
 static atomic_bool paused;                /* set by the UI, honoured by the decode loop */
 static atomic_uint elapsed;               /* seconds played of the current track */
@@ -304,7 +313,7 @@ static bool wait_while_paused(void)
 {
     if (atomic_load(&paused) && !interrupted()) {
         gpio_set_level(PIN_PA_CTRL, 0);
-        atomic_store(&state, AUDIO_PAUSED);
+        set_state(AUDIO_PAUSED);
         do {
             vTaskDelay(pdMS_TO_TICKS(20));
         } while (atomic_load(&paused) && !interrupted());
@@ -399,7 +408,7 @@ static bool play_track(const char *path, unsigned id)
 
             /* Unmute the amplifier only once real audio is about to be written, to avoid pops */
             gpio_set_level(PIN_PA_CTRL, 1);
-            atomic_store(&state, AUDIO_PLAYING);
+            set_state(AUDIO_PLAYING);
             if (i2s_channel_write(tx, stereo, bytes, NULL, 200) != ESP_OK) goto done;
             frames_played += frames;
             atomic_store(&elapsed, frames_played / info.sample_rate);
@@ -563,7 +572,7 @@ static void audio_task(void *arg)
         xQueueReceive(requests, &request, portMAX_DELAY);
         if (request.type == REQ_ALARM) {
             /* The music (if any) was interrupted by this request and is not resumed afterwards */
-            atomic_store(&state, AUDIO_IDLE);
+            set_state(AUDIO_IDLE);
             play_alarm();
             continue;
         }
@@ -574,13 +583,13 @@ static void audio_task(void *arg)
              * so report idle; but keep a "finished"/"error" result visible if playback had already
              * ended (e.g. "next" tapped after the last track finished). */
             bool was_active = previous == AUDIO_PLAYING || previous == AUDIO_PAUSED || previous == AUDIO_LOADING;
-            atomic_store(&state, request.type == REQ_STOP || was_active ? AUDIO_IDLE : previous);
+            set_state(request.type == REQ_STOP || was_active ? AUDIO_IDLE : previous);
             continue;
         }
         int failures = 0;   /* consecutive tracks that could not be played */
         for (;;) {
             atomic_store(&elapsed, 0);
-            atomic_store(&state, AUDIO_LOADING);
+            set_state(AUDIO_LOADING);
             bool ok = play_track(path, id);
             audio_art_clear();
             if (interrupted()) break;   /* a new request is waiting: handle it in the outer loop */
@@ -589,7 +598,7 @@ static void audio_task(void *arg)
             failures = ok ? 0 : failures + 1;
             if (failures >= atomic_load(&queue_count) ||
                 !select_track(atomic_load(&queue_index) + 1, path, &id)) {
-                atomic_store(&state, ok ? AUDIO_FINISHED : AUDIO_ERROR);
+                set_state(ok ? AUDIO_FINISHED : AUDIO_ERROR);
                 break;
             }
         }

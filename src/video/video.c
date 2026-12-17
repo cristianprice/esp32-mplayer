@@ -21,6 +21,7 @@
 #include "esp_heap_caps.h"
 #include "driver/jpeg_decode.h"
 #include "video.h"
+#include "power.h"
 
 #define TAG "video"
 
@@ -93,6 +94,7 @@ static void set_state(video_state_t s)
     portENTER_CRITICAL(&lock);
     state = s;
     portEXIT_CRITICAL(&lock);
+    power_activity(POWER_ACT_VIDEO, s != VIDEO_IDLE);   /* full CPU speed, no light sleep while a clip is open */
 }
 
 /* Frees everything allocated for one playback (the decoder engine itself is kept for the next one). */
@@ -437,8 +439,8 @@ void video_close(void)
     free_buffers();
     portENTER_CRITICAL(&lock);
     shown = pending = -1;
-    state = VIDEO_IDLE;
     portEXIT_CRITICAL(&lock);
+    set_state(VIDEO_IDLE);
 }
 
 void video_pause(bool pause)

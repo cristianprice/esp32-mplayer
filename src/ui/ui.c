@@ -1,6 +1,7 @@
 /* LVGL start-up and input devices. See ui.h. */
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
+#include "esp_timer.h"
 #include "ui.h"
 #include "ui_nav.h"
 #include "ui_screens.h"
@@ -85,12 +86,27 @@ static void press_feedback_cb(lv_event_t *e)
     haptics_click();
 }
 
+/* LVGL's clock, read from esp_timer (keeps counting through light sleep) */
+static uint32_t tick_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
 esp_err_t ui_init(void)
 {
     /* LVGL port: creates the LVGL task and a tick timer */
     const lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     esp_err_t e = lvgl_port_init(&port_cfg);
     if (e != ESP_OK) return e;
+
+    /* The port advances LVGL's clock from a 5 ms periodic esp_timer, which would wake the CPU 200 times a second
+     * and rule out light sleep. LVGL reads the time through tick_ms() instead and the port's timer is stopped
+     * (lvgl_port_stop() also disables LVGL's timers, so they are re-enabled straight away). */
+    lvgl_port_lock(0);
+    lv_tick_set_cb(tick_ms);
+    lvgl_port_stop();
+    lv_timer_enable(true);
+    lvgl_port_unlock();
 
     /* Display: partial rendering with two 360x40-line DMA buffers; the port copies them to the panel.
      * swap_bytes is needed because the panel expects big-endian RGB565 while LVGL renders little-endian. */

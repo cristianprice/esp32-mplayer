@@ -2,9 +2,11 @@
 #include "idle.h"
 #include "display.h"
 #include "settings.h"
+#include "power.h"
 
 #define DIM_PERCENT      8    /* backlight level while dimmed */
 #define DIM_BEFORE_OFF_S 10   /* seconds spent dimmed before the screen turns fully off */
+#define OFF_POLL_MS      150  /* input polling period while the screen is off (normally ~30 ms) */
 
 typedef enum { SCREEN_ON, SCREEN_DIM, SCREEN_OFF } screen_state_t;
 
@@ -15,6 +17,22 @@ static lv_display_t *display;
  * the wake-up touch lands on it instead of on a real control underneath. */
 static lv_obj_t *shield;
 
+/* Screen off: the display refresh timer is paused and touch/knob are polled less often, so the LVGL task sleeps
+ * for long stretches and the chip can light-sleep in between (see power.h). Screen on: normal rates again. */
+static void set_low_rate(bool low)
+{
+    lv_timer_t *refr = lv_display_get_refr_timer(display);
+    if (refr) {
+        if (low) lv_timer_pause(refr);
+        else lv_timer_resume(refr);
+    }
+    for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in)) {
+        lv_timer_t *t = lv_indev_get_read_timer(in);
+        if (!t) continue;
+        lv_timer_set_period(t, low ? OFF_POLL_MS : LV_DEF_REFR_PERIOD);   /* LVGL's default read period */
+    }
+}
+
 /* Applies a state change (ignored if already in that state) */
 static void set_state(screen_state_t s)
 {
@@ -22,6 +40,8 @@ static void set_state(screen_state_t s)
     const settings_t *st = settings_get();
     switch (s) {
     case SCREEN_ON:
+        power_activity(POWER_ACT_SCREEN, true);
+        set_low_rate(false);
         display_power(true);
         backlight_set(st->brightness);
         lv_display_enable_invalidation(display, true);   /* let LVGL draw again... */
@@ -35,6 +55,8 @@ static void set_state(screen_state_t s)
         display_power(false);
         lv_display_enable_invalidation(display, false);  /* stop rendering while nobody can see it */
         lv_obj_remove_flag(shield, LV_OBJ_FLAG_HIDDEN);  /* arm the wake-up touch shield */
+        set_low_rate(true);
+        power_activity(POWER_ACT_SCREEN, false);         /* light sleep allowed if nothing else is active */
         break;
     }
     state = s;
@@ -68,6 +90,7 @@ static void tick_cb(lv_timer_t *t)
 void idle_init(lv_display_t *disp)
 {
     display = disp;
+    power_activity(POWER_ACT_SCREEN, true);   /* starts in SCREEN_ON */
     shield = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(shield);                       /* invisible: no background or border */
     lv_obj_set_size(shield, LV_PCT(100), LV_PCT(100));

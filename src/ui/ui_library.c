@@ -6,6 +6,7 @@
 #include "ui_theme.h"
 #include "library.h"
 #include "audio.h"
+#include "video.h"
 
 #define SD_ROOT      "/sdcard"
 #define MAX_SHOWN    150    /* creating many LVGL buttons is slow; very large folders are cut at this */
@@ -59,6 +60,11 @@ static void entry_cb(lv_event_t *e)
         char path[sizeof(cur) + sizeof(entries[idx].name)];
         snprintf(path, sizeof(path), "%s/%s", cur, entries[idx].name);
         if (ui_player_open(path) != ESP_OK) lv_label_set_text(path_label, "Audio unavailable");
+    } else if (video_is_supported(entries[idx].name)) {
+        /* MJPEG video: full-screen player, whose Back returns here */
+        char path[sizeof(cur) + sizeof(entries[idx].name)];
+        snprintf(path, sizeof(path), "%s/%s", cur, entries[idx].name);
+        ui_video_open(path, SCREEN_LIBRARY);
     } else {
         lv_label_set_text_fmt(path_label, "%s\n%lu KB", entries[idx].name, (unsigned long)(entries[idx].size / 1024));
     }

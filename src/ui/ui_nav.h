@@ -13,7 +13,8 @@ typedef enum {
     SCREEN_WIFI_PASS,   /* password entry for the network chosen in SCREEN_WIFI */
     SCREEN_PHOTO_VIEW,  /* full-screen photo, opened from the SCREEN_PHOTOS list */
     SCREEN_PLAYER,
-    SCREEN_TIMER        /* countdown timer */
+    SCREEN_TIMER,       /* countdown timer */
+    SCREEN_VIDEO_PLAY   /* full-screen video, opened from SCREEN_VIDEO or the Library */
 } screen_id_t;
 
 /* Gives the navigator the shared knob/touch focus group. */

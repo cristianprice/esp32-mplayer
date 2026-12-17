@@ -2,6 +2,7 @@
 /* Screen constructors used by ui_nav.c. Each returns a new, not yet loaded LVGL screen object. */
 #include "lvgl.h"
 #include "esp_err.h"
+#include "ui_nav.h"   /* screen_id_t */
 
 /* Radial menu: nine round buttons arranged on a circle around the screen centre. */
 lv_obj_t *ui_home_create(void);
@@ -24,6 +25,13 @@ lv_obj_t *ui_photos_create(void);
 
 /* Full-screen photo chosen in the list (or a slideshow), with previous/next buttons. */
 lv_obj_t *ui_photo_view_create(void);
+
+/* Video: list of the MJPEG videos in /video and /mjpeg on the SD card. */
+lv_obj_t *ui_video_create(void);
+/* Full-screen player for the file chosen with ui_video_open(): tap shows/hides the controls. */
+lv_obj_t *ui_video_play_create(void);
+/* Opens the player for path; its Back button returns to the back screen. */
+void ui_video_open(const char *path, screen_id_t back);
 
 /* Clock: digital time and date (synced over Wi-Fi) with a seconds arc. */
 lv_obj_t *ui_clock_create(void);

@@ -18,7 +18,8 @@ static lv_obj_t *build(screen_id_t id)
     case SCREEN_LIBRARY:  return ui_library_create();
     case SCREEN_PLAYER:   return ui_player_create();
     case SCREEN_RADIO:    return ui_placeholder_create("Radio", LV_SYMBOL_VOLUME_MAX);
-    case SCREEN_VIDEO:    return ui_placeholder_create("Video", LV_SYMBOL_VIDEO);
+    case SCREEN_VIDEO:    return ui_video_create();
+    case SCREEN_VIDEO_PLAY: return ui_video_play_create();
     case SCREEN_PHOTOS:   return ui_photos_create();
     case SCREEN_PHOTO_VIEW: return ui_photo_view_create();
     case SCREEN_CLOCK:    return ui_clock_create();

@@ -1,4 +1,9 @@
-/* Settings screen: brightness (arc around the rim) and screen-off timeout (roller). See ui_screens.h. */
+/* Settings screen: brightness (arc around the rim), power mode, screen-off timeout (roller) and SD card space.
+ * See ui_screens.h.
+ *
+ * Layout: inside the arc the items form one vertical stack. Only the top caption has a fixed position; every
+ * other item is aligned below the previous one, so a change in one item's height (e.g. the roller) moves the
+ * rest down instead of overlapping. The stack must end above the back button (bottom edge, 48 px tall). */
 #include <stdio.h>
 #include "ui_screens.h"
 #include "ui_nav.h"
@@ -7,6 +12,7 @@
 #include "settings.h"
 #include "idle.h"
 #include "sdcard.h"
+#include "power.h"
 
 /* Roller entries and the matching timeout values in seconds (0 = never). Order must match the roller text. */
 static const uint16_t timeouts[] = {15, 30, 60, 300, 0};
@@ -35,6 +41,15 @@ static void timeout_cb(lv_event_t *e)
     uint16_t idx = lv_roller_get_selected(lv_event_get_target(e));
     settings_set_screen_timeout(timeouts[idx]);
     idle_settings_changed();
+}
+
+/* Power button tapped: step to the next mode (Auto -> Saver -> Performance -> Auto). power_set_mode() applies it
+ * at once and saves it. */
+static void power_cb(lv_event_t *e)
+{
+    power_mode_t m = (power_mode() + 1) % POWER_MODE_COUNT;
+    power_set_mode(m);
+    lv_label_set_text_fmt(lv_event_get_user_data(e), "Power: %s", power_mode_name(m));
 }
 
 /* Builds the "SD: 1.2 GB free of 3.7 GB" line; shows "No SD card" if the card is not mounted.
@@ -80,25 +95,36 @@ lv_obj_t *ui_settings_create(void)
     lv_obj_t *cap = lv_label_create(scr);
     lv_obj_set_style_text_color(cap, THEME_DIM, 0);
     lv_label_set_text(cap, "Brightness");
-    lv_obj_align(cap, LV_ALIGN_CENTER, 0, -86);
+    lv_obj_align(cap, LV_ALIGN_CENTER, 0, -126);   /* top of the stack, just inside the arc */
 
     bright_label = lv_label_create(scr);
     lv_obj_set_style_text_color(bright_label, THEME_ACCENT, 0);
     lv_obj_set_style_text_font(bright_label, &lv_font_montserrat_28, 0);
     lv_label_set_text_fmt(bright_label, "%d%%", st->brightness);
-    lv_obj_align(bright_label, LV_ALIGN_CENTER, 0, -56);
+    lv_obj_align_to(bright_label, cap, LV_ALIGN_OUT_BOTTOM_MID, 0, 0);
+
+    /* Power mode: tap to cycle. The knob has no push button, so this is a touch-only control. */
+    lv_obj_t *pwr = lv_button_create(scr);
+    lv_obj_set_size(pwr, 150, 32);
+    lv_obj_set_style_radius(pwr, LV_RADIUS_CIRCLE, 0);
+    theme_button(pwr);
+    lv_obj_t *pwr_label = lv_label_create(pwr);
+    lv_label_set_text_fmt(pwr_label, "Power: %s", power_mode_name(power_mode()));
+    lv_obj_center(pwr_label);
+    lv_obj_add_event_cb(pwr, power_cb, LV_EVENT_CLICKED, pwr_label);
+    lv_obj_align_to(pwr, bright_label, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);
 
     lv_obj_t *cap2 = lv_label_create(scr);
     lv_obj_set_style_text_color(cap2, THEME_DIM, 0);
     lv_label_set_text(cap2, "Screen off after");
-    lv_obj_align(cap2, LV_ALIGN_CENTER, 0, -12);
+    lv_obj_align_to(cap2, pwr, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
 
     /* Roller inside the arc. Tap it to give it the knob focus. */
     lv_obj_t *roller = lv_roller_create(scr);
     lv_roller_set_options(roller, "15 s\n30 s\n1 min\n5 min\nNever", LV_ROLLER_MODE_NORMAL);
     lv_roller_set_visible_row_count(roller, 3);
     lv_obj_set_width(roller, 120);
-    lv_obj_align(roller, LV_ALIGN_CENTER, 0, 48);
+    lv_obj_set_style_text_line_space(roller, 6, 0);   /* tighter rows: the 3-row roller must fit above the SD line */
     /* Border-only roller: black fill, orange border, selected row in orange */
     lv_obj_set_style_bg_color(roller, THEME_BG, 0);
     lv_obj_set_style_border_width(roller, 2, 0);
@@ -113,6 +139,7 @@ lv_obj_t *ui_settings_create(void)
     for (unsigned i = 0; i < sizeof(timeouts) / sizeof(timeouts[0]); i++)
         if (timeouts[i] == st->screen_timeout_s) sel = i;
     lv_roller_set_selected(roller, sel, LV_ANIM_OFF);
+    lv_obj_align_to(roller, cap2, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);   /* after setting rows/spacing: height is final */
     lv_obj_add_event_cb(roller, timeout_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_group_add_obj(g, roller);
 
@@ -122,7 +149,7 @@ lv_obj_t *ui_settings_create(void)
     lv_obj_t *sd_label = lv_label_create(scr);
     lv_obj_set_style_text_color(sd_label, THEME_DIM, 0);
     lv_label_set_text(sd_label, sd);
-    lv_obj_align(sd_label, LV_ALIGN_CENTER, 0, 100);
+    lv_obj_align_to(sd_label, roller, LV_ALIGN_OUT_BOTTOM_MID, 0, 6);
 
     ui_nav_add_back_button(scr);
     return scr;

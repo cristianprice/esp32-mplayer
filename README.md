@@ -28,8 +28,16 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **UI**: LVGL 9 on the round display, touch and knob share one focus group; orange-on-black theme with
   border-only buttons (selected item filled orange with a black icon).
 - **Home menu**: radial ring of 9 entries (Library, Radio, Video, Photos, Clock, Timer, Wi-Fi, FTP, Settings).
-- **Settings**: brightness arc, screen-off timeout, free/total space of the SD card.
+- **Settings**: brightness arc, power mode, screen-off timeout, free/total space of the SD card.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
+- **Power modes** (Settings, tap to cycle, saved): CPU speed scales with load and the chip light-sleeps when idle.
+  - Auto: 80-320 MHz, light sleep allowed.
+  - Saver: 40-160 MHz (320 MHz during video and network transfers), light sleep allowed.
+  - Performance: fixed 320 MHz, no light sleep.
+
+  Light sleep only happens with the screen off and nothing playing or transferring, and never while USB is
+  connected (keeps the serial console and flashing working). Touch and knob wake the device. Per-core CPU load
+  is logged every 30 s.
 - **Status bar**: Wi-Fi icon and battery level (percent from a LiPo discharge curve, smoothed; a charge icon on
   USB power, where the level cannot be read); tapping the Wi-Fi icon opens the Wi-Fi screen.
 - **Wi-Fi**: scan, select network, on-screen keyboard for the password, credentials saved, auto-reconnect.
@@ -60,7 +68,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 ## Planned
 
-Video soundtrack, power management profiles, cover art from FLAC/M4A/OGG
+Video soundtrack, cover art from FLAC/M4A/OGG
 tags, internet radio, spectrum visualiser, Bluetooth A2DP, USB audio.
 
 ## Build and flash

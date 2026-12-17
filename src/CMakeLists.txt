@@ -15,6 +15,7 @@ set(srcs
     ui/ui_wifi.c            # Wi-Fi list and password screens
     ftp/ftp_server.c        # FTP server on the SD card
     library/library.c       # SD folder listing and media classification
+    audio/audio.c           # MP3 playback through the I2S DAC
     audio/audio_art.c       # embedded cover image decoding
     audio/id3_cover.c       # ID3 attached-picture parsing
     ui/ui_library.c         # library browser screen
@@ -32,5 +33,5 @@ set(srcs
 # come from idf_component.yml.
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio
-                       REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_adc esp_wifi esp_netif esp_event lwip esp_netif
+                       REQUIRES nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif
                                 esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

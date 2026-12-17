@@ -1,8 +1,8 @@
 /*
  * Firmware entry point. Brings up each feature module in dependency order, then starts the UI.
  * Every module reports its own result through report_set(); report_print_all() prints the summary.
- * Audio output and the microphone are intentionally not started yet (audio work comes last).
  */
+#include "esp_log.h"
 #include "esp_flash.h"
 #include "esp_psram.h"
 #include "display.h"
@@ -15,6 +15,7 @@
 #include "touch.h"
 #include "ui.h"
 #include "clock.h"
+#include "audio.h"
 
 void app_main(void)
 {
@@ -33,6 +34,8 @@ void app_main(void)
     touch_init();
     haptics_init();
     sdcard_init();
+    esp_err_t audio_err = audio_init();
+    if (audio_err != ESP_OK) ESP_LOGW("main", "Audio unavailable: %s", esp_err_to_name(audio_err));
     knob_start();
     clock_init();                                       /* time zone for the clock screen */
     ui_init();                                          /* needs display, touch and knob to exist */

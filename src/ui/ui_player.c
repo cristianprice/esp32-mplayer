@@ -1,7 +1,7 @@
 /*
  * Now Playing screen: title of the current track, its position in the folder queue, play state and
- * elapsed time, and previous / play-pause / stop / next buttons. The embedded cover image (if any) is
- * shown dimmed behind everything.
+ * elapsed time, and previous / play-pause / stop / next buttons. Behind everything the centre shows either the
+ * spectrum visualiser (ui_viz.h) or the embedded cover image (if any), dimmed; a tap on the centre switches.
  *
  * The audio engine plays on its own task and may move to another track at any time (auto-advance),
  * so this screen keeps no track state of its own: a 150 ms LVGL timer polls the engine and redraws
@@ -14,6 +14,7 @@
 #include "ui_nav.h"
 #include "ui_screens.h"
 #include "ui_theme.h"
+#include "ui_viz.h"
 #include "src/misc/cache/instance/lv_image_cache.h"
 
 #define PATH_BYTES 352   /* matches the longest path the audio engine accepts */
@@ -99,6 +100,18 @@ static void release_art(player_view_t *view)
     view->art = NULL;
 }
 
+/* The cover is shown only if the track has one and the cover (not the visualiser) is chosen */
+static void show_background(player_view_t *view)
+{
+    lv_obj_set_hidden(view->background, !(view->art && ui_viz_show_art()));
+}
+
+/* Visualiser tapped: cover <-> visualiser */
+static void mode_cb(bool show_art, void *user)
+{
+    show_background(user);
+}
+
 /* Shows the cover of the current track, or hides the background if it has none (yet). The cover is
  * decoded by the audio task when the track opens, so it can appear a moment after the title. */
 static void refresh_art(player_view_t *view)
@@ -110,7 +123,7 @@ static void refresh_art(player_view_t *view)
     }
     release_art(view);
     if (!art) {
-        lv_obj_add_flag(view->background, LV_OBJ_FLAG_HIDDEN);
+        show_background(view);
         return;
     }
     view->art = art;
@@ -123,7 +136,7 @@ static void refresh_art(player_view_t *view)
         .data = (const uint8_t *)art->pixels,
     };
     lv_image_set_src(view->background, &view->image);
-    lv_obj_remove_flag(view->background, LV_OBJ_FLAG_HIDDEN);
+    show_background(view);
 }
 
 /* Enables or disables a button (disabled buttons are skipped by the knob and ignore taps) */
@@ -236,6 +249,8 @@ lv_obj_t *ui_player_create(void)
     *view = (player_view_t){
         .background = background, .seconds = (unsigned)-1, .state = (audio_state_t)-1, .index = -1, .count = -1,
     };
+    /* Visualiser just above the cover (index 0), below the Back button and everything after it */
+    lv_obj_move_to_index(ui_viz_create(scr, mode_cb, view), 1);
 
     view->position = lv_label_create(scr);
     lv_obj_set_style_text_color(view->position, THEME_DIM, 0);

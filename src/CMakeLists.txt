@@ -25,6 +25,8 @@ set(srcs
     clock/clock.c           # time zone + SNTP
     ui/ui_photos.c          # photo frame screen
     image/image_decode.c    # PNG/BMP decoding to RGB565
+    image/png_stream.c      # streaming PNG decoder (big pictures, bounded memory)
+    image/third_party/miniz/miniz_tinfl.c   # vendored zlib inflater for png_stream.c (MIT)
     video/video.c           # MJPEG/AVI/MP4 playback (hardware JPEG decoder)
     video/mp4.c             # MP4/MOV demuxer (sample tables)
     video/avi.c             # AVI header + stream chunk walker

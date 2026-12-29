@@ -1,56 +1,14 @@
-/* Host test for src/image/image_decode.c, built with LVGL's real lodepng.c and small stand-ins for the few
- * LVGL functions lodepng calls (allocation and draw buffers). Fixtures come from tests/gen_image_fixtures.py.
- * From the repository root, after a firmware build has fetched managed_components (lodepng.c is compiled on
- * its own without -Werror: it has unused functions in LVGL's configuration):
- *   L=managed_components/lvgl__lvgl; D="-fsanitize=address,undefined -DLV_CONF_SKIP -DLV_USE_LODEPNG=1 \
- *      -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_ENCODER -I$L"
- *   cc $D -w -c $L/src/libs/lodepng/lodepng.c -o lodepng.o
- *   cc $D -Wall -Wextra -Werror -Isrc/image -Itests tests/image_decode_test.c src/image/image_decode.c \
- *      lodepng.o && ./a.out */
+/* Host test for src/image/image_decode.c (with png_stream.c and the vendored miniz inflater for non-interlaced
+ * PNG), built with LVGL's real lodepng.c (interlaced PNG) and small stand-ins for the few LVGL functions
+ * lodepng calls (tests/lvgl_stubs.c). Fixtures come from tests/gen_image_fixtures.py.
+ * Run with tests/png_stream_test.sh (from the repository root, after a firmware build has fetched
+ * managed_components), which builds this test and tests/png_stream_test.c under ASan/UBSan. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "lvgl.h"
-#include "src/core/lv_global.h"
 #include "image_decode.h"
 #include "image_fixtures.h"
-
-/* ---------------------------------------------------------------- LVGL stand-ins */
-
-lv_global_t lv_global;
-
-void *lv_malloc(size_t size) { return malloc(size); }
-void *lv_realloc(void *p, size_t size) { return realloc(p, size); }
-void lv_free(void *p) { free(p); }
-void *lv_memcpy(void *dst, const void *src, size_t len) { return memcpy(dst, src, len); }
-void lv_memset(void *dst, uint8_t v, size_t len) { memset(dst, v, len); }
-
-lv_draw_buf_t *lv_draw_buf_create_ex(const lv_draw_buf_handlers_t *handlers, uint32_t w, uint32_t h,
-                                     lv_color_format_t cf, uint32_t stride)
-{
-    (void)handlers;
-    lv_draw_buf_t *b = calloc(1, sizeof(*b));
-    if (!b) return NULL;
-    b->header.w = w;
-    b->header.h = h;
-    b->header.cf = cf;
-    b->header.stride = stride;
-    b->data_size = stride * h;
-    b->data = b->unaligned_data = malloc(b->data_size);    /* not zeroed, so stale-data bugs show up */
-    if (!b->data) {
-        free(b);
-        return NULL;
-    }
-    return b;
-}
-
-void lv_draw_buf_destroy(lv_draw_buf_t *b)
-{
-    if (!b) return;
-    free(b->unaligned_data);
-    free(b);
-}
 
 /* ---------------------------------------------------------------- helpers */
 
@@ -122,13 +80,15 @@ static void png_greyscale(void)
     EXPECT(png_grey_alpha, 2, 1, 0xffff, 0);
 }
 
-/* LVGL's lodepng has no 16-bit-per-channel support: such files are reported as unsupported */
-static void png_16bit_refused(void)
+/* 16-bit-per-channel files are streamed (png_stream.c keeps the high byte of each sample). Interlaced ones go
+ * to LVGL's lodepng, which has no 16-bit support: those are reported as unsupported. */
+static void png_16bit(void)
 {
+    EXPECT(png_grey16, 3, 1, 0xffff, rgb565(0x12, 0x12, 0x12), rgb565(0x80, 0x80, 0x80));
+    EXPECT(png_rgb16, 2, 1, rgb565(255, 0, 0), rgb565(0, 255, 0));
     image_rgb565_t img;
-    assert(DECODE(png_rgb16, 100, 100, &img) == IMAGE_ERR_UNSUPPORTED);
+    assert(DECODE(png_rgb16_interlaced, 100, 100, &img) == IMAGE_ERR_UNSUPPORTED);
     assert(!img.pixels);
-    assert(DECODE(png_grey16, 100, 100, &img) == IMAGE_ERR_UNSUPPORTED);
 }
 
 /* Downscaling averages whole blocks and keeps the aspect ratio */
@@ -151,13 +111,18 @@ static void png_downscales_to_fit(void)
     image_free(&img);
 }
 
-/* Oversized headers are refused (with the size reported) before any decoding; damaged data is an error */
+/* Oversized headers are refused (with the size reported) before any decoding; damaged data is an error.
+ * 4000x4000 is too many pixels only for the interlaced (lodepng) path; streamed, the header-only file is
+ * merely missing its image data. */
 static void png_too_big_and_corrupt(void)
 {
     image_rgb565_t img;
     assert(DECODE(png_too_wide, 360, 360, &img) == IMAGE_ERR_TOO_BIG);
     assert(img.src_width == 20000 && img.src_height == 10 && !img.pixels);
-    assert(DECODE(png_too_many, 360, 360, &img) == IMAGE_ERR_TOO_BIG);
+    assert(DECODE(png_too_many_interlaced, 360, 360, &img) == IMAGE_ERR_TOO_BIG);
+    assert(img.src_width == 4000 && !img.pixels);
+    assert(DECODE(png_too_many, 360, 360, &img) == IMAGE_ERR_CORRUPT);
+    assert(img.src_width == 4000 && img.src_height == 4000 && !img.pixels);
     assert(DECODE(png_truncated, 360, 360, &img) == IMAGE_ERR_CORRUPT);
     const uint8_t junk[] = {1, 2, 3, 4};
     assert(DECODE(junk, 360, 360, &img) == IMAGE_ERR_FORMAT);
@@ -180,6 +145,7 @@ static void truncation_never_overreads(void)
 {
     const struct { const uint8_t *data; size_t size; } files[] = {
         {png_interlaced, sizeof(png_interlaced)}, {png_palette, sizeof(png_palette)},
+        {png_sub_filter, sizeof(png_sub_filter)}, {png_grey16, sizeof(png_grey16)},
         {bmp24, sizeof(bmp24)}, {bmp1_top, sizeof(bmp1_top)}, {bmp32_masks, sizeof(bmp32_masks)}};
     for (size_t f = 0; f < sizeof(files) / sizeof(files[0]); f++) {
         for (size_t n = 0; n < files[f].size; n++) {
@@ -192,7 +158,7 @@ static void truncation_never_overreads(void)
     }
 }
 
-/* The file path: PNG is loaded after the header check, BMP is streamed row by row */
+/* The file path: PNG is streamed (interlaced: loaded after the header check), BMP is read row by row */
 static void decodes_files(void)
 {
     const char *path = "image_decode_test.tmp";
@@ -211,9 +177,20 @@ static void decodes_files(void)
     image_free(&img);
 
     f = fopen(path, "wb");
-    assert(f && fwrite(png_too_many, 1, sizeof(png_too_many), f) == sizeof(png_too_many));
+    assert(f && fwrite(png_too_many_interlaced, 1, sizeof(png_too_many_interlaced), f) == sizeof(png_too_many_interlaced));
     fclose(f);
     assert(image_decode_file(path, 360, 360, &img) == IMAGE_ERR_TOO_BIG && img.src_width == 4000);
+
+    f = fopen(path, "wb");
+    assert(f && fwrite(png_too_many, 1, sizeof(png_too_many), f) == sizeof(png_too_many));
+    fclose(f);
+    assert(image_decode_file(path, 360, 360, &img) == IMAGE_ERR_CORRUPT && img.src_width == 4000);
+
+    f = fopen(path, "wb");
+    assert(f && fwrite(png_interlaced, 1, sizeof(png_interlaced), f) == sizeof(png_interlaced));
+    fclose(f);
+    assert(image_decode_file(path, 360, 360, &img) == IMAGE_OK && img.width == 13 && img.height == 11);
+    image_free(&img);
     remove(path);
     assert(image_decode_file(path, 360, 360, &img) == IMAGE_ERR_IO);
 }
@@ -224,7 +201,7 @@ int main(void)
     png_palette_with_trns();
     png_interlaced_and_filtered();
     png_greyscale();
-    png_16bit_refused();
+    png_16bit();
     png_downscales_to_fit();
     png_too_big_and_corrupt();
     bmp_formats();

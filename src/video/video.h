@@ -6,6 +6,10 @@
  *   - raw .mjpeg / .mjpg: JPEG pictures back to back (as produced by e.g.
  *     `ffmpeg -i in.mp4 -vf scale=360:360 -q:v 5 -f mjpeg out.mjpeg`); played at VIDEO_DEFAULT_FPS.
  *   - .avi with an MJPEG video stream; the frame rate comes from the AVI header. Audio streams are ignored.
+ *   - .mp4 / .mov / .m4v with a Motion-JPEG video track (mp4.c); every frame is shown for its own duration
+ *     from the sample table. The index may be at the start or the end of the file. Audio is ignored for now.
+ *     H.264/H.265 and other codecs are refused with a message (video_error_text()) telling how to convert:
+ *     `ffmpeg -i in.mp4 -vf scale=360:-2 -c:v mjpeg -q:v 5 out.mp4`
  *
  * A background task reads and decodes frames into one of two RGB565 buffers and paces them to the frame
  * rate. The UI polls video_take_frame() from an LVGL timer and shows whatever frame is ready, so the engine
@@ -16,6 +20,9 @@
 #include "esp_err.h"
 
 #define VIDEO_DEFAULT_FPS 25    /* raw MJPEG files carry no timing information */
+
+/* The ffmpeg command shown when a file cannot be played, to make one that can */
+#define VIDEO_CONVERT_CMD "ffmpeg -i in.mp4 -vf scale=360:-2 -c:v mjpeg -q:v 5 out.mp4"
 
 typedef enum {
     VIDEO_IDLE,      /* nothing opened */
@@ -35,12 +42,17 @@ typedef struct {
     int index;                /* which of the two buffers (0/1); stays constant for a given buffer */
 } video_frame_t;
 
-/* True if the file name has an extension the engine can play (.avi, .mjpeg, .mjpg). */
+/* True if the file name has an extension the engine can try to play (.avi, .mp4, .mov, .m4v, .mjpeg, .mjpg). */
 bool video_is_supported(const char *name);
 
 /* Starts playing path (closing any video already open). Returns ESP_OK if the file was opened and the
- * player task started; decode errors are reported later through video_state(). */
+ * player task started; decode errors are reported later through video_state(). On failure,
+ * video_error_text() says why when there is something useful to tell (e.g. an unsupported codec). */
 esp_err_t video_open(const char *path);
+
+/* Explanation of the last video_open() failure for the screen (several short lines, plain ASCII), or NULL
+ * when there is nothing more specific than "cannot open". Valid until the next video_open(). */
+const char *video_error_text(void);
 
 /* Stops playback, waits for the player task to exit and frees all buffers. Frames returned earlier by
  * video_take_frame() must no longer be displayed after this call. Safe to call when nothing is open. */

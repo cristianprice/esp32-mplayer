@@ -23,7 +23,8 @@ set(srcs
     ui/ui_player.c          # now-playing controls
     clock/clock.c           # time zone + SNTP
     ui/ui_photos.c          # photo frame screen
-    video/video.c           # MJPEG/AVI playback (hardware JPEG decoder)
+    video/video.c           # MJPEG/AVI/MP4 playback (hardware JPEG decoder)
+    video/mp4.c             # MP4/MOV demuxer (sample tables)
     ui/ui_video.c           # video list + player screens
     ui/ui_clock.c           # clock screen
     timer/countdown.c       # countdown timer engine

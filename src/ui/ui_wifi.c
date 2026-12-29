@@ -1,4 +1,4 @@
-/* Wi-Fi screens: network list and password entry. See ui_screens.h. */
+/* Wi-Fi screens: network list (with the "Set up from phone" entry) and password entry. See ui_screens.h. */
 #include <stdio.h>
 #include <string.h>
 #include "esp_lvgl_port.h"
@@ -48,21 +48,32 @@ static void network_cb(lv_event_t *e)
     }
 }
 
+/* "Set up from phone": open the captive-portal screen */
+static void phone_setup_cb(lv_event_t *e)
+{
+    ui_nav_open(SCREEN_PORTAL);
+}
+
+/* Adds one styled, focusable entry to the list (the only lv_list_add_button call: it is deprecated) */
+static lv_obj_t *add_item(const char *symbol, const char *text, lv_event_cb_t cb, void *user_data)
+{
+    lv_obj_t *b = lv_list_add_button(list, symbol, text);
+    style_item(b);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user_data);
+    lv_group_add_obj(lv_group_get_default(), b);
+    return b;
+}
+
 /* Fills the list from aps[]. Caller holds the LVGL lock and has checked that 'list' exists. */
 static void populate(void)
 {
     lv_obj_clean(list);
-    lv_group_t *g = lv_group_get_default();
-    lv_obj_t *r = lv_list_add_button(list, LV_SYMBOL_REFRESH, "Rescan");
-    style_item(r);
-    lv_obj_add_event_cb(r, rescan_cb, LV_EVENT_CLICKED, NULL);
-    lv_group_add_obj(g, r);
+    add_item(LV_SYMBOL_REFRESH, "Rescan", rescan_cb, NULL);
+    /* Captive portal: the phone joins the device's own network and types the password there */
+    add_item(LV_SYMBOL_UPLOAD, "Set up from phone", phone_setup_cb, NULL);
     for (int i = 0; i < ap_count; i++) {
         /* lock symbol marks networks that need a password */
-        lv_obj_t *b = lv_list_add_button(list, aps[i].secure ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_WIFI, aps[i].ssid);
-        style_item(b);
-        lv_obj_add_event_cb(b, network_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
-        lv_group_add_obj(g, b);
+        add_item(aps[i].secure ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_WIFI, aps[i].ssid, network_cb, (void *)(uintptr_t)i);
     }
     lv_group_focus_obj(lv_obj_get_child(list, 0));
 }

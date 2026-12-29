@@ -44,6 +44,20 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Status bar**: Wi-Fi icon and battery level (percent from a LiPo discharge curve, smoothed; a charge icon on
   USB power, where the level cannot be read); tapping the Wi-Fi icon opens the Wi-Fi screen.
 - **Wi-Fi**: scan, select network, on-screen keyboard for the password, credentials saved, auto-reconnect.
+- **Wi-Fi setup from a phone** (captive portal): Wi-Fi screen > "Set up from phone". The device opens its own
+  network `mplayer-XXXX` (last MAC bytes, shown on screen) and the phone's "sign in to network" page pops up
+  by itself (or browse to `192.168.4.1`): pick a network or type a hidden one, enter the password, Connect.
+  The credentials are saved like the keyboard ones; the page and the round screen show progress. On success
+  the setup network closes after 8 s; on failure it stays up for another try. Cancel (or leaving the screen)
+  closes it at once, and it closes by itself after 10 minutes without a phone.
+  - The setup network is open (no password), like the anonymous FTP server: it only exists while the screen
+    is open, takes at most 2 devices, but the home Wi-Fi password crosses it unencrypted. Use it where
+    nobody is sniffing, or use the on-screen keyboard.
+  - Inside: Wi-Fi runs AP+STA only while the portal is up; a small DNS server answers every name with the
+    device address and an HTTP server redirects the OS connectivity probes (Android `/generate_204`, Apple
+    `/hotspot-detect.html`, Windows `/connecttest.txt`, `/ncsi.txt`, ...) to the page; DHCP also announces
+    the page (RFC 8910). When the device joins the home network the access point moves to that channel,
+    so the phone may briefly lose the page: the round screen always shows the result.
 - **FTP server**: anonymous read/write on the SD card (passive and active modes), switched on/off from the
   FTP screen (off by default).
 - **Library and audio playback**: browse the SD card and tap a track to play it through the onboard DAC.
@@ -128,6 +142,7 @@ Host tests for the platform-independent code:
 ```
 cc -Isrc/audio tests/id3_cover_test.c src/audio/id3_cover.c && ./a.out
 cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
+cc -Wall -Wextra -Werror -Isrc/portal tests/portal_proto_test.c src/portal/portal_proto.c && ./a.out
 sh tests/mp4_test.sh    # MP4/MOV demuxer on clips made by ffmpeg (needs ffmpeg + ffprobe)
 ```
 
@@ -144,5 +159,6 @@ cc $D -Wall -Wextra -Werror -Isrc/image -Itests tests/image_decode_test.c src/im
 ## Source layout
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
-`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `radio`, `clock`, `bt`, `image` (PNG/BMP decoding),
-`video` (playback engine + MP4/MOV demuxer), `ui`, `diag`.
+`settings`, `power`, `status`, `net`, `portal` (Wi-Fi setup from a phone, see `src/portal/README.md`), `ftp`,
+`library`, `audio`, `radio`, `clock`, `bt`, `image` (PNG/BMP decoding), `video` (playback engine + MP4/MOV
+demuxer), `ui`, `diag`.

@@ -33,3 +33,10 @@ const char *net_status_text(void);
 
 /* IP address as text while connected, otherwise "". */
 const char *net_ip(void);
+
+/* True while a connection attempt (including its automatic retries) is in progress. net_connect() sets it
+ * before returning, so "connected and not connecting" means the requested network has been joined. */
+bool net_connecting(void);
+
+/* True while the station has an IP address. */
+bool net_connected(void);

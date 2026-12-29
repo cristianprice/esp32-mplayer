@@ -9,7 +9,7 @@
  *    spinlock held only for a 64-byte copy.
  *  - viz_start()/viz_stop() and the lazy set-up run in the LVGL task only.
  *
- * Memory: everything in PSRAM (ring 32 KB, spectrum state ~19 KB, window copy 2 KB, task stack 3 KB), allocated
+ * Memory: everything in PSRAM (ring 32 KB, spectrum state ~19 KB, window copy 2 KB, task stack 4 KB), allocated
  * on the first start and never freed, because the audio task may be inside viz_tap() at any time. The task may
  * have its stack in PSRAM because it never touches the SPI flash: no NVS, no logging, only maths,
  * atomics and a spinlock (IDF asserts if a task with a PSRAM stack writes the flash). */
@@ -25,7 +25,8 @@
 #define RING        16384   /* mono samples (power of two): ~370 ms at 44.1 kHz, enough for the Bluetooth delay */
 #define FRAME_MS    40      /* analysis period: 25 frames a second */
 #define TASK_PRIO   2       /* below LVGL (4) and audio (6): the bars give way to everything else */
-#define TASK_STACK  3072
+#define TASK_STACK  4096    /* PSRAM, so generous: float maths + libm, never measured on the device */
+#define STALE_TICKS 4       /* ticks without new samples before the bars fall (pause, rebuffering) */
 /* The window must be copied out before the writer comes round again: keep this much of the ring free */
 #define MAX_DELAY   (RING - SPECTRUM_N - 4096)
 
@@ -92,12 +93,14 @@ static void publish(bool zero)
 
 static void analysis_task(void *arg)
 {
-    float bands[SPECTRUM_BANDS];
+    float bands[SPECTRUM_BANDS] = {0};
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   /* parked until viz_start() */
         spectrum_reset(spec);
         unsigned since = atomic_load_explicit(&written, memory_order_acquire);
         unsigned last = since;
+        int stale = 0;   /* ticks in a row without new samples */
+        memset(bands, 0, sizeof(bands));
         TickType_t wake = xTaskGetTickCount();
         while (atomic_load(&running)) {
             xTaskDelayUntil(&wake, pdMS_TO_TICKS(FRAME_MS));
@@ -105,9 +108,15 @@ static void analysis_task(void *arg)
             unsigned w = atomic_load_explicit(&written, memory_order_acquire);
             unsigned rate = atomic_load_explicit(&tap_rate, memory_order_relaxed);
             if (rate && rate != spec->rate) spectrum_set_rate(spec, rate);
-            /* No new samples (paused, rebuffering, stopped): let the bars fall instead of re-analysing old audio */
-            if (w != last && copy_window(w, since)) spectrum_analyse(spec, window, bands);
-            else memset(bands, 0, sizeof(bands));
+            /* The audio task writes one decoded frame at a time, and some are longer than a tick (HE-AAC ~46 ms,
+             * FLAC ~93 ms): a tick without new samples keeps the last result. Only several in a row (paused,
+             * rebuffering, stopped) count as silence, so the bars fall instead of re-analysing old audio. */
+            if (w != last) {
+                stale = 0;
+                if (copy_window(w, since)) spectrum_analyse(spec, window, bands);
+            } else if (++stale >= STALE_TICKS) {
+                memset(bands, 0, sizeof(bands));
+            }
             last = w;
             spectrum_animate(spec, bands, FRAME_MS);
             publish(false);

@@ -1,8 +1,8 @@
 /* Spectrum analysis for the visualiser. See spectrum.h.
  *
  * A plain iterative radix-2 complex FFT on the real input (imaginary part zero). A real-FFT packing trick would
- * halve the work, but at 1024 points and ~25 frames a second the plain version is a fraction of a millisecond
- * per frame and much easier to check. esp-dsp was not used: it would add a managed component for one FFT. */
+ * halve the work, but the plain version is much easier to check; its cost per frame is logged on the device
+ * (see ui_viz.c). esp-dsp was not used: it would add a managed component for one FFT. */
 #include <math.h>
 #include <string.h>
 #include "spectrum.h"

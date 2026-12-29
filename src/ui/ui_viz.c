@@ -24,6 +24,7 @@
 
 #define BANDS        VIZ_BANDS
 #define PERIOD_MS    40      /* bar refresh, matches the analysis rate */
+#define IDLE_PERIOD_MS 250   /* poll period while the visualiser is idle */
 #define LINGER_MS    1500    /* keep analysing this long after playback stops, so the bars fall smoothly */
 #define LOG_MS       5000    /* diagnostic log period while running */
 #define SIZE         360     /* the object covers the whole round screen */
@@ -55,6 +56,7 @@ typedef struct {
     void *user;
     bool running;                  /* holds a viz_start() */
     uint32_t idle_ms;              /* time since playback stopped */
+    uint32_t period_ms;            /* current timer period */
     uint8_t len[BANDS], pk[BANDS]; /* bar and peak lengths drawn, pixels */
     /* Display refresh timing, for the log */
     int64_t refr_start;
@@ -248,7 +250,7 @@ static void tick_cb(lv_timer_t *timer)
     viz_view_t *view = lv_timer_get_user_data(timer);
     audio_state_t st = audio_state();
     bool playing = st == AUDIO_PLAYING || st == AUDIO_LOADING;
-    view->idle_ms = playing ? 0 : LV_MIN(view->idle_ms + PERIOD_MS, LINGER_MS);
+    view->idle_ms = playing ? 0 : LV_MIN(view->idle_ms + view->period_ms, LINGER_MS);
     /* Only while the bars can be seen: visualiser chosen, audio (recently) playing, screen on and this screen
      * the active one (the old screen lives on for a moment during the slide to the next) */
     bool want = !ui_viz_show_art() && view->idle_ms < LINGER_MS && lv_display_is_invalidation_enabled(NULL) &&
@@ -265,6 +267,12 @@ static void tick_cb(lv_timer_t *timer)
         update_bars(view, &bars);
     }
     if (view->running) log_stats(view);
+    /* Idle (cover mode, nothing playing, screen off): tick slowly, so the LVGL task can sleep between polls */
+    uint32_t period = view->running || any_bar(view) ? PERIOD_MS : IDLE_PERIOD_MS;
+    if (period != view->period_ms) {
+        view->period_ms = period;
+        lv_timer_set_period(timer, period);
+    }
 }
 
 /* Display events: times each refresh cycle that rendered something */
@@ -330,6 +338,7 @@ lv_obj_t *ui_viz_create(lv_obj_t *scr, ui_viz_mode_cb_t on_mode, void *user)
     view->obj = obj;
     view->on_mode = on_mode;
     view->user = user;
+    view->period_ms = PERIOD_MS;
     view->timer = lv_timer_create(tick_cb, PERIOD_MS, view);
     if (!view->timer) {
         lv_free(view);

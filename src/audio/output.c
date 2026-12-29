@@ -182,11 +182,12 @@ esp_err_t output_write(int16_t *pcm, size_t frames)
 {
     esp_err_t err = set_route(wanted_route());
     if (err != ESP_OK) return err;
-    /* Visualiser feed, at unity gain so the bars do not follow the knob. The delay is what is still queued
-     * ahead of this chunk: the DAC's DMA ring, or the Bluetooth buffer (bytes at 44.1 kHz, scaled to `rate`). */
+    /* Visualiser feed, at unity gain so the bars do not follow the knob. The delay (from the newest sample, the
+     * end of this chunk) is the chunk itself plus what is queued ahead of it: the DAC's DMA ring, or the
+     * Bluetooth buffer (bytes at 44.1 kHz, scaled to `rate`). */
     size_t queued = route == ROUTE_BT ? bt_audio_queued() / (2 * sizeof(int16_t)) * rate / BT_SAMPLE_RATE
                                       : DMA_COUNT * DMA_FRAMES;
-    viz_tap(pcm, frames, rate, queued);
+    viz_tap(pcm, frames, rate, queued + frames);
     /* The gain is the volume squared (0..10000), a rough match for how loudness is perceived. A sink with
      * absolute volume gets full scale and sets its own level from what bt.c sends it. */
     if (route != ROUTE_BT || !bt_volume_absolute()) pcm_apply_gain(pcm, frames * 2, audio_volume() * audio_volume());

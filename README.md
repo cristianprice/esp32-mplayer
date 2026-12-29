@@ -98,7 +98,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   heard. Tap the centre disc to switch between the visualiser and the dimmed cover art; the choice is saved. The
   analysis (1024-point FFT, Hann window, 25 frames a second, own task at low priority, all buffers in PSRAM)
   only runs while the visualiser is on screen, the screen is on and audio plays. Every 5 s while it runs the log
-  shows its cost: iz: analysis N us avg, N us max (N frames); display refresh N us avg, N us max (N frames).
+  shows its cost: `viz: analysis N us avg, N us max (N frames); display refresh N us avg, N us max (N frames)`.
 - **Haptics**: DRV2605L driver.
 
 ## Planned

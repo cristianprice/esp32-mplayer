@@ -714,9 +714,13 @@ esp_err_t audio_init(void)
     output_init(interrupted);
     track_lock = xSemaphoreCreateMutex();
     requests = xQueueCreate(4, sizeof(request_t));
-    // Decoders need about 20 KB of stack (esp_audio_codec README).
+    /* Decoders need about 20 KB of stack (esp_audio_codec README). It goes in PSRAM: with Bluetooth on
+     * (~54 KB of internal RAM) an internal stack left too little internal RAM for the decoder's own state,
+     * which then landed in PSRAM and decoded radio streams slower than real time. The task never touches the
+     * SPI flash (no NVS writes), which a PSRAM stack would forbid. */
     if (!track_lock || !requests ||
-        xTaskCreatePinnedToCore(audio_task, "audio", 24 * 1024, NULL, 6, NULL, 1) != pdPASS) {
+        xTaskCreatePinnedToCoreWithCaps(audio_task, "audio", 24 * 1024, NULL, 6, NULL, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         if (requests) vQueueDelete(requests);
         if (track_lock) vSemaphoreDelete(track_lock);
         requests = NULL;

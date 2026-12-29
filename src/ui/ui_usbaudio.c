@@ -1,0 +1,132 @@
+/* USB audio screen (SCREEN_USB_AUDIO) and the watcher that opens it when the PC starts streaming.
+ * See ui_screens.h and usbaudio/usb_audio.h.
+ *
+ * The screen shows the volume as an arc around the rim (the PC's volume slider and the knob both move it),
+ * "Muted" when the PC mutes, the sample rate, where the sound goes (DAC or Bluetooth) and the connection
+ * state. Playback runs in the audio task, so leaving the screen does not stop the sound.
+ * Everything here runs in the LVGL task (timers); the USB and audio state is only read through their
+ * thread-safe getters, never changed from here. */
+#include <string.h>
+#include "ui_screens.h"
+#include "ui_nav.h"
+#include "ui_theme.h"
+#include "audio.h"
+#include "output.h"
+#include "usb_audio.h"
+
+#define REFRESH_MS 200   /* screen update and watcher period */
+
+static lv_obj_t *usb_scr;   /* to ignore stale delete events after reopening */
+static lv_obj_t *volume_arc, *volume_label, *info_label, *status_label;
+static lv_timer_t *refresh_timer;
+
+/* Brings the arc and the labels up to date */
+static void refresh_cb(lv_timer_t *t)
+{
+    int volume = audio_volume();
+    if (lv_arc_get_value(volume_arc) != volume) lv_arc_set_value(volume_arc, volume);
+    if (usb_audio_muted()) lv_label_set_text(volume_label, LV_SYMBOL_MUTE " Muted");
+    else lv_label_set_text_fmt(volume_label, "%d%%", volume);
+
+    usb_audio_status_t st = usb_audio_status();
+    bool playing = st == USB_AUDIO_STREAMING && audio_is_usb() && audio_state() == AUDIO_PLAYING;
+    unsigned rate = usb_audio_rate();
+    lv_label_set_text_fmt(info_label, "%u.%u kHz  " LV_SYMBOL_RIGHT "  %s", rate / 1000, rate % 1000 / 100,
+                          output_is_bluetooth() ? LV_SYMBOL_BLUETOOTH " Bluetooth" : "Speaker");
+    const char *text;
+    switch (st) {
+    case USB_AUDIO_OFF:       text = "Off - turn it on in Settings"; break;
+    case USB_AUDIO_WAITING:   text = "Waiting for a PC..."; break;
+    case USB_AUDIO_CONNECTED: text = "Connected, not playing"; break;
+    default:                  text = playing ? "Playing from PC" : audio_is_usb() ? "Starting..." : "Not playing: another track is on"; break;
+    }
+    if (strcmp(lv_label_get_text(status_label), text)) lv_label_set_text(status_label, text);
+}
+
+static void deleted_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != usb_scr) return;
+    lv_timer_delete(refresh_timer);
+    refresh_timer = NULL;
+    usb_scr = NULL;
+}
+
+lv_obj_t *ui_usbaudio_create(void)
+{
+    lv_obj_t *scr = lv_obj_create(NULL);
+    theme_screen(scr);
+    lv_obj_set_scrollable(scr, false);
+    if (refresh_timer) lv_timer_delete(refresh_timer);   /* previous screen not deleted yet */
+    usb_scr = scr;
+    lv_obj_add_event_cb(scr, deleted_cb, LV_EVENT_DELETE, NULL);
+
+    /* Volume around the rim, same geometry as the other player screens. Display only: the knob (while
+     * playing) and the PC change the volume. */
+    volume_arc = lv_arc_create(scr);
+    lv_obj_set_size(volume_arc, 340, 340);
+    lv_obj_center(volume_arc);
+    lv_arc_set_rotation(volume_arc, 135);
+    lv_arc_set_bg_angles(volume_arc, 0, 270);
+    lv_arc_set_range(volume_arc, 0, 100);
+    lv_arc_set_value(volume_arc, audio_volume());
+    lv_obj_set_style_arc_width(volume_arc, 10, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(volume_arc, 10, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(volume_arc, lv_color_hex(0x2A1800), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(volume_arc, THEME_ACCENT, LV_PART_INDICATOR);
+    lv_obj_remove_style(volume_arc, NULL, LV_PART_KNOB);
+    lv_obj_set_clickable(volume_arc, false);   /* display only */
+    lv_group_remove_obj(volume_arc);
+
+    lv_obj_t *icon = lv_label_create(scr);
+    lv_obj_set_style_text_font(icon, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(icon, THEME_ACCENT, 0);
+    lv_label_set_text(icon, LV_SYMBOL_USB);
+    lv_obj_align(icon, LV_ALIGN_CENTER, 0, -110);
+
+    lv_obj_t *title = lv_label_create(scr);
+    lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(title, THEME_DIM, 0);
+    lv_label_set_text(title, "USB audio");
+    lv_obj_align(title, LV_ALIGN_CENTER, 0, -76);
+
+    volume_label = lv_label_create(scr);
+    lv_obj_set_style_text_font(volume_label, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(volume_label, THEME_ACCENT, 0);
+    lv_label_set_text(volume_label, "");
+    lv_obj_align(volume_label, LV_ALIGN_CENTER, 0, -30);
+
+    info_label = lv_label_create(scr);
+    lv_obj_set_style_text_color(info_label, THEME_TEXT, 0);
+    lv_label_set_text(info_label, "");
+    lv_obj_align(info_label, LV_ALIGN_CENTER, 0, 16);
+
+    status_label = lv_label_create(scr);
+    lv_obj_set_style_text_color(status_label, THEME_DIM, 0);
+    lv_label_set_text(status_label, "");
+    lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 46);
+
+    ui_nav_add_back_button(scr);
+    refresh_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);
+    refresh_cb(refresh_timer);
+    return scr;
+}
+
+/* ---------------------------------------------------------------- watcher */
+
+/* Opens the USB audio screen each time the audio engine starts playing the PC's stream (unless it is already
+ * showing). It reacts to a new USB "track" id, so leaving the screen while the PC keeps streaming does not
+ * bring it back until the next stream starts. */
+static void watch_cb(lv_timer_t *t)
+{
+    static unsigned shown_id;
+    if (!audio_is_usb()) return;
+    unsigned id = audio_track(NULL, 0);
+    if (id == shown_id) return;
+    shown_id = id;
+    if (!usb_scr) ui_nav_open(SCREEN_USB_AUDIO);
+}
+
+void ui_usbaudio_watch_init(void)
+{
+    lv_timer_create(watch_cb, REFRESH_MS, NULL);
+}

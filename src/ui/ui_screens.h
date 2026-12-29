@@ -40,6 +40,10 @@ lv_obj_t *ui_radio_create(void);
 lv_obj_t *ui_radio_play_create(void);
 /* Bluetooth headphones/speakers: on/off, scan and connect, disconnect, forget. */
 lv_obj_t *ui_bt_create(void);
+/* USB audio: volume arc, mute, sample rate and connection state of the USB sound card. */
+lv_obj_t *ui_usbaudio_create(void);
+/* Starts the watcher that opens the USB audio screen when the PC starts streaming. Call once, LVGL lock held. */
+void ui_usbaudio_watch_init(void);
 
 /* FTP: on/off switch, the address to connect to, and a security warning. */
 lv_obj_t *ui_ftp_create(void);

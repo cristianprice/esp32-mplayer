@@ -58,8 +58,13 @@ the DAC also uses, so mic and DAC cannot run at the same time.
     `/hotspot-detect.html`, Windows `/connecttest.txt`, `/ncsi.txt`, ...) to the page; DHCP also announces
     the page (RFC 8910). When the device joins the home network the access point moves to that channel,
     so the phone may briefly lose the page: the round screen always shows the result.
-- **FTP server**: anonymous read/write on the SD card (passive and active modes), switched on/off from the
-  FTP screen (off by default).
+- **FTP server**: anonymous read/write on the SD card (passive and active modes, up to 3 connections, idle
+  connections closed after 5 minutes). Switched on/off from the FTP screen (off by default); the choice is saved
+  and the server starts by itself whenever Wi-Fi connects and stops when it disconnects. Files the player has
+  open (current track or video) cannot be deleted, renamed or overwritten: the client gets `450 File is in use`.
+  FatFs's own lock table (`CONFIG_FATFS_FS_LOCK`) backs this up for every open file. An upload cut short (Wi-Fi
+  lost, server switched off) is deleted rather than left truncated. Card I/O is done in 8 KB pieces at a lower
+  task priority than audio/video so large transfers do not starve playback.
 - **Library and audio playback**: browse the SD card and tap a track to play it through the onboard DAC.
   Supported: MP3, AAC (`.aac`), M4A (AAC/ALAC, `moov` before `mdat` only), FLAC, WAV (PCM/ADPCM/G.711,
   8-32 bit), OGG Vorbis and Opus (`.ogg`, `.oga`, `.opus`). The other playable files of the folder are
@@ -173,6 +178,9 @@ drive the player and Bluetooth without the screen: `help`, `bt on`, `scan`, `lis
 `forget`, `play /sdcard/music/song.mp3`, `radio URL`, `vol 30`, `alarm`, `ls DIR`, `power auto|saver|perf`, `mem`. `BT_DIAG` in
 `src/bt/bt.c` logs the Bluetooth state changes and, every 5 s while connected, the audio counters.
 
+`sdkconfig.defaults` only fills in options missing from the generated `sdkconfig.esp32s31_lcd180`. After pulling a
+change to the defaults (e.g. `CONFIG_FATFS_FS_LOCK`), delete `sdkconfig.esp32s31_lcd180` so it is regenerated.
+
 Host tests for the platform-independent code:
 
 ```
@@ -194,6 +202,7 @@ D="-fsanitize=address,undefined -DLV_CONF_SKIP -DLV_USE_LODEPNG=1 -DLODEPNG_NO_C
 cc $D -w -c $L/src/libs/lodepng/lodepng.c -o lodepng.o
 cc $D -Wall -Wextra -Werror -Isrc/image -Itests tests/image_decode_test.c src/image/image_decode.c lodepng.o && ./a.out
 cc -Wall -Wextra -Werror -Isrc/usbaudio tests/uac_core_test.c src/usbaudio/uac_core.c -lm && ./a.out   # USB audio drift FIFO
+cc -Wall -Wextra -Werror -Isrc/storage tests/file_busy_test.c src/storage/file_busy.c -lpthread && ./a.out
 ```
 
 ## Source layout

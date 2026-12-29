@@ -67,6 +67,7 @@
 #include "audio.h"
 #include "audio_art.h"
 #include "av_audio.h"
+#include "file_busy.h"
 #include "library.h"
 #include "output.h"
 #include "pcm.h"
@@ -430,6 +431,7 @@ static int source_read(source_t *src, uint8_t *buf, size_t n, bool *eos)
 static bool play_track(const char *path, unsigned id, bool stream)
 {
     source_t src = {.buffering = true};
+    int busy = -1;   /* storage_mark_open() token: the FTP server refuses to delete/overwrite the open file */
     esp_audio_simple_dec_cfg_t decoder_cfg = {0};
     esp_aac_dec_cfg_t aac_cfg = ESP_AAC_DEC_CONFIG_DEFAULT();
     if (stream) {
@@ -458,6 +460,7 @@ static bool play_track(const char *path, unsigned id, bool stream)
             ESP_LOGW(TAG, "Cannot open %s", path);
             return false;
         }
+        busy = storage_mark_open(path);   /* -1 (table full) is harmless: FatFs's FS_LOCK still protects it */
         /* Decodes the ID3 cover (if any) for the Now Playing background and leaves the file positioned
          * after the ID3 tag; files without one are rewound to the start */
         audio_art_load(src.file, id);
@@ -548,6 +551,7 @@ done:
     heap_caps_free(input);
     if (src.file) fclose(src.file);
     else stream_stop();
+    storage_mark_close(busy);   /* after fclose; -1 (radio, or no mark) is ignored */
     return ok;
 }
 

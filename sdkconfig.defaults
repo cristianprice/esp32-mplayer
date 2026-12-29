@@ -57,3 +57,12 @@ CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y
 # sleep_retention.c). Light sleep itself stays blocked while Bluetooth is on (POWER_ACT_BT).
 CONFIG_BT_CTRL_SLEEP_ENABLE=y
 CONFIG_BT_CTRL_LP_CLK_SRC_MAIN_XTAL=y
+
+# SD card shared by the FTP server and the players: FatFs's lock table refuses to delete, rename or open for
+# writing any file that is open (FR_LOCKED, seen as EACCES), so FTP can never free the clusters of a file being
+# played. The value is the number of open files + open sub-folders it tracks; it must cover max_files (8, see
+# src/storage/sdcard.c) plus folders being listed. Note: an existing sdkconfig.<env> keeps its old value; delete it
+# (or set this in menuconfig) after pulling this change.
+CONFIG_FATFS_FS_LOCK=16
+# 3 FTP clients x (control + passive listener + data) + FTP listener + radio + SNTP/DNS exceed the default 10
+CONFIG_LWIP_MAX_SOCKETS=16

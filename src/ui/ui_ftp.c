@@ -1,4 +1,6 @@
-/* FTP screen: switch the FTP server on or off and show how to reach it. See ui_screens.h. */
+/* FTP screen: switch the FTP server on or off and show how to reach it. See ui_screens.h.
+ * The switch shows the SAVED choice (ftp_enabled), which survives reboots; the label below shows what the
+ * server is actually doing, since it only runs while Wi-Fi is connected. */
 #include <stdio.h>
 #include "ui_screens.h"
 #include "ui_nav.h"
@@ -14,9 +16,10 @@ static lv_obj_t *ftp_scr;          /* screen that owns the two objects above */
 static void refresh(void)
 {
     const char *ip = net_ip();
-    if (!ip[0]) lv_label_set_text(addr_label, "Connect to Wi-Fi first");
+    if (!ftp_enabled()) lv_label_set_text(addr_label, "Off");
+    else if (!ip[0]) lv_label_set_text(addr_label, "Starts when Wi-Fi connects");
     else if (ftp_running()) lv_label_set_text_fmt(addr_label, "ftp://%s", ip);
-    else lv_label_set_text(addr_label, "Off");
+    else lv_label_set_text(addr_label, "Starting...");
 }
 
 static void refresh_cb(lv_timer_t *t)
@@ -24,16 +27,11 @@ static void refresh_cb(lv_timer_t *t)
     refresh();
 }
 
-/* Switch toggled by touch: start or stop the server */
+/* Switch toggled: save the choice; the server follows it (now, or once Wi-Fi connects) */
 static void switch_cb(lv_event_t *e)
 {
     lv_obj_t *sw = lv_event_get_target(e);
-    if (lv_obj_has_state(sw, LV_STATE_CHECKED)) {
-        /* Refuse to start without a network; also covers a stop that is still finishing */
-        if (!net_ip()[0] || ftp_start() != ESP_OK) lv_obj_remove_state(sw, LV_STATE_CHECKED);
-    } else {
-        ftp_stop();
-    }
+    ftp_set_enabled(lv_obj_has_state(sw, LV_STATE_CHECKED));
     refresh();
 }
 
@@ -61,7 +59,7 @@ lv_obj_t *ui_ftp_create(void)
     lv_label_set_text(title, "FTP");
     lv_obj_align(title, LV_ALIGN_CENTER, 0, -90);
 
-    /* Orange-on-black switch; starts in the state of the running server */
+    /* Orange-on-black switch; starts in the saved state */
     lv_obj_t *sw = lv_switch_create(scr);
     lv_obj_set_size(sw, 90, 46);
     lv_obj_align(sw, LV_ALIGN_CENTER, 0, -36);
@@ -72,7 +70,7 @@ lv_obj_t *ui_ftp_create(void)
     lv_obj_set_style_bg_color(sw, THEME_ACCENT, LV_PART_KNOB);
     lv_obj_set_style_outline_width(sw, 0, LV_STATE_FOCUSED);
     lv_obj_set_style_border_width(sw, 4, LV_STATE_FOCUSED);
-    if (ftp_running()) lv_obj_add_state(sw, LV_STATE_CHECKED);
+    if (ftp_enabled()) lv_obj_add_state(sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(sw, switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
     addr_label = lv_label_create(scr);
@@ -91,7 +89,7 @@ lv_obj_t *ui_ftp_create(void)
 
     refresh();
     if (refresh_timer) lv_timer_delete(refresh_timer);   /* leftover when the screen is reopened */
-    refresh_timer = lv_timer_create(refresh_cb, 1000, NULL);   /* the IP can appear after Wi-Fi connects */
+    refresh_timer = lv_timer_create(refresh_cb, 1000, NULL);   /* the server starts/stops with Wi-Fi in the background */
 
     ui_nav_add_back_button(scr);
     return scr;

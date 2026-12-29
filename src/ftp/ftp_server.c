@@ -2,37 +2,62 @@
  *
  * Structure: one "listener" task accepts control connections and starts one "client" task per connection.
  * Each client task reads command lines, answers them, and opens a separate data connection (passive or
- * active) for listings and file transfers. Large transfer buffers live in PSRAM. */
+ * active) for listings and file transfers. Large transfer buffers live in PSRAM.
+ *
+ * On/off: the user's choice is saved in settings (ftp_enabled). The server itself runs only while that choice
+ * is on AND Wi-Fi has an IP address. All start/stop decisions are made in one place, reconcile(), which runs
+ * in the esp_timer task; Wi-Fi events and the UI only schedule it. That keeps ftp_start()/ftp_stop() from
+ * racing each other and lets a start that comes too soon after a stop simply retry.
+ *
+ * Sharing the SD card with the player: FATFS serialises calls per volume (FF_FS_REENTRANT) but, by itself,
+ * would let us delete or overwrite a file the player is reading. DELE/RNFR/STOR first ask the busy-file
+ * registry (storage/file_busy.h) and answer 450 (RFC 959: "file unavailable, e.g. busy"); FatFs's lock table
+ * (CONFIG_FATFS_FS_LOCK) backs that up and shows up here as EACCES, also mapped to 450. Card I/O is done in
+ * SD_CHUNK pieces and the FTP tasks run below the audio (6) and video (4) tasks, so a big upload releases
+ * the volume mutex often and playback gets the card back between pieces. */
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_timer.h"
+#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include "ftp_server.h"
+#include "file_busy.h"
+#include "net.h"
 #include "power.h"
+#include "settings.h"
 
 static const char *TAG = "ftp";
 
 #define ROOT          "/sdcard"        /* real folder that is the FTP root */
 #define PORT          21
 #define XFER_BUF      (32 * 1024)      /* per-client transfer buffer, allocated in PSRAM */
+#define SD_CHUNK      (8 * 1024)       /* bytes per fread/fwrite: one card call holds the FATFS volume mutex,
+                                        * and the audio reader has only ~33 ms of I2S buffer to wait it out */
+#define TASK_PRIO     3                /* below video (4) and audio (6): network transfers yield to playback */
 #define IDLE_TIMEOUT_S 300             /* a control connection with no commands for this long is closed */
 #define DATA_TIMEOUT_S 15              /* waiting for the client to open/accept the data connection */
+#define RETRY_US      (300 * 1000)     /* reconcile() retry while a previous instance is still shutting down */
 #define PATH_MAX_LEN  256
 
 static volatile bool running;          /* server on/off, polled by all tasks */
 static int listen_fd = -1;
-static volatile int n_clients;         /* active client tasks, for the connection limit */
+static atomic_int n_clients;           /* active client tasks (listener increments, clients decrement) */
 static TaskHandle_t listener_task;
+static esp_timer_handle_t reconcile_timer;
 
 /* State of one control connection */
 typedef struct {
@@ -283,10 +308,40 @@ static void cmd_retr(client_t *c, const char *arg)
     }
     bool ok = true;
     size_t n;
-    while (ok && (n = fread(c->buf, 1, XFER_BUF, f)) > 0) ok = send_all(fd, c->buf, n);
+    while (ok && running && (n = fread(c->buf, 1, SD_CHUNK, f)) > 0) ok = send_all(fd, c->buf, n);
+    if (!running || ferror(f)) ok = false;
     fclose(f);
     close(fd);
     reply(c, ok ? "226 Transfer complete" : "426 Transfer aborted");
+}
+
+/* Answers a failed delete/rename/create. FatFs reports a file locked by another open handle (FS_LOCK) as
+ * EACCES, the same errno as a read-only file, so 450 ("try again later") covers both honestly. */
+static void reply_failed(client_t *c, const char *msg550)
+{
+    if (errno == EACCES) reply(c, "450 File is in use (or read-only)");
+    else reply(c, "%s", msg550);
+}
+
+/* True (and the 450 reply already sent) if the player has this file open. Checked before any command that
+ * would free the file's clusters while it is being read. */
+static bool refuse_busy(client_t *c, const char *real)
+{
+    if (!storage_file_busy(real)) return false;
+    reply(c, "450 File is in use by the player");
+    return true;
+}
+
+/* Writes n bytes in SD_CHUNK pieces, so each FATFS call (which holds the volume mutex) stays short */
+static bool write_chunked(FILE *f, const uint8_t *p, size_t n)
+{
+    while (n) {
+        size_t k = n < SD_CHUNK ? n : SD_CHUNK;
+        if (fwrite(p, 1, k, f) != k) return false;
+        p += k;
+        n -= k;
+    }
+    return true;
 }
 
 /* STOR: receive a file from the client and write it to the card */
@@ -294,28 +349,32 @@ static void cmd_stor(client_t *c, const char *arg)
 {
     char virt[PATH_MAX_LEN], real[PATH_MAX_LEN + 16];
     resolve(c, arg, virt, real);
+    if (refuse_busy(c, real)) return;   /* must come before fopen: "wb" truncates the file immediately */
     FILE *f = fopen(real, "wb");
     if (!f) {
-        reply(c, "550 Cannot create file");
+        reply_failed(c, "550 Cannot create file");
         return;
     }
     reply(c, "150 Ready to receive");
     int fd = data_open(c);
     if (fd < 0) {
         fclose(f);
+        unlink(real);
         reply(c, "425 Cannot open data connection");
         return;
     }
     bool ok = true;
-    int n;
+    int n = 0;
     while (running && (n = recv(fd, c->buf, XFER_BUF, 0)) > 0) {
-        if (fwrite(c->buf, 1, n, f) != (size_t)n) {   /* card full or write error */
+        if (!write_chunked(f, c->buf, n)) {   /* card full or write error */
             ok = false;
             break;
         }
     }
-    if (n < 0 && running) ok = false;   /* timeout or reset in the middle of the transfer */
-    fclose(f);
+    /* Only a clean close by the client (recv() == 0) while the server is still on means "complete". A stop
+     * (Wi-Fi lost, user switched off), a timeout or a reset leaves a truncated file, which is removed. */
+    if (!running || n != 0) ok = false;
+    if (fclose(f) != 0) ok = false;     /* the last buffered bytes are written here */
     close(fd);
     if (!ok) unlink(real);              /* do not leave a half-written file behind */
     reply(c, ok ? "226 Transfer complete" : "451 Transfer failed");
@@ -362,7 +421,9 @@ static bool handle(client_t *c, char *line)
     }
     else if (!strcmp(line, "DELE")) {
         resolve(c, arg, virt, real);
-        reply(c, unlink(real) == 0 ? "250 Deleted" : "550 Cannot delete");
+        if (refuse_busy(c, real)) return true;
+        if (unlink(real) == 0) reply(c, "250 Deleted");
+        else reply_failed(c, "550 Cannot delete");
     }
     else if (!strcmp(line, "MKD") || !strcmp(line, "XMKD")) {
         resolve(c, arg, virt, real);
@@ -375,6 +436,9 @@ static bool handle(client_t *c, char *line)
     }
     else if (!strcmp(line, "RNFR")) {
         resolve(c, arg, virt, real);
+        c->rename_from[0] = 0;
+        /* A rename would not corrupt the reader, but the player's queue still refers to the old name */
+        if (refuse_busy(c, real)) return true;
         if (stat(real, &st) == 0) {
             strlcpy(c->rename_from, real, sizeof(c->rename_from));
             reply(c, "350 Ready for RNTO");
@@ -384,9 +448,16 @@ static bool handle(client_t *c, char *line)
     }
     else if (!strcmp(line, "RNTO")) {
         resolve(c, arg, virt, real);
-        bool ok = c->rename_from[0] && rename(c->rename_from, real) == 0;
+        if (!c->rename_from[0]) {
+            reply(c, "503 RNFR first");   /* RFC 959: bad sequence of commands */
+        } else if (storage_file_busy(c->rename_from)) {
+            reply(c, "450 File is in use by the player");   /* it was opened between RNFR and RNTO */
+        } else if (rename(c->rename_from, real) == 0) {
+            reply(c, "250 Renamed");
+        } else {
+            reply_failed(c, "550 Rename failed");
+        }
         c->rename_from[0] = 0;
-        reply(c, ok ? "250 Renamed" : "550 Rename failed");
     }
     else if (!strcmp(line, "QUIT")) {
         reply(c, "221 Goodbye");
@@ -417,7 +488,7 @@ static void client_task(void *arg)
     close_pasv(&c);
     close(c.ctrl);
     heap_caps_free(c.buf);
-    n_clients--;
+    atomic_fetch_sub(&n_clients, 1);
     vTaskDelete(NULL);
 }
 
@@ -429,14 +500,14 @@ static void listener(void *arg)
         setsockopt(listen_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         int fd = accept(listen_fd, NULL, NULL);
         if (fd < 0) continue;
-        if (n_clients >= FTP_MAX_CLIENTS) {
+        if (atomic_load(&n_clients) >= FTP_MAX_CLIENTS) {
             send(fd, "421 Too many connections\r\n", 26, 0);
             close(fd);
             continue;
         }
-        n_clients++;
-        if (xTaskCreate(client_task, "ftp_client", 6144, (void *)(intptr_t)fd, 5, NULL) != pdPASS) {
-            n_clients--;
+        atomic_fetch_add(&n_clients, 1);
+        if (xTaskCreate(client_task, "ftp_client", 6144, (void *)(intptr_t)fd, TASK_PRIO, NULL) != pdPASS) {
+            atomic_fetch_sub(&n_clients, 1);
             close(fd);
         }
     }
@@ -465,7 +536,14 @@ esp_err_t ftp_start(void)
     listen_fd = fd;
     running = true;
     power_activity(POWER_ACT_NET, true);   /* transfers need full speed and a CPU that answers packets promptly */
-    xTaskCreate(listener, "ftp_listen", 4096, NULL, 5, &listener_task);
+    if (xTaskCreate(listener, "ftp_listen", 4096, NULL, TASK_PRIO, &listener_task) != pdPASS) {
+        running = false;
+        listener_task = NULL;
+        power_activity(POWER_ACT_NET, false);
+        close(fd);
+        listen_fd = -1;
+        return ESP_ERR_NO_MEM;
+    }
     ESP_LOGI(TAG, "FTP server started on port %d", PORT);
     return ESP_OK;
 }
@@ -481,4 +559,56 @@ void ftp_stop(void)
 bool ftp_running(void)
 {
     return running;
+}
+
+/* The one place that starts or stops the server: runs in the esp_timer task, so calls never overlap.
+ * Wanted = saved setting on AND Wi-Fi has an IP. */
+static void reconcile(void *arg)
+{
+    bool want = settings_get()->ftp_enabled && net_ip()[0];
+    if (want && !running) {
+        esp_err_t e = ftp_start();
+        /* INVALID_STATE: the previous listener is still closing (up to ~1 s). Other errors (port busy, out of
+         * memory) are retried too, slowly enough not to spin. */
+        if (e != ESP_OK) esp_timer_start_once(reconcile_timer, e == ESP_ERR_INVALID_STATE ? RETRY_US : 5 * RETRY_US);
+    } else if (!want && running) {
+        ftp_stop();
+    }
+}
+
+/* Asks reconcile() to run soon. Failing because a run is already pending is fine: that run sees the new state. */
+static void schedule(void)
+{
+    if (reconcile_timer) esp_timer_start_once(reconcile_timer, 1000);
+}
+
+/* Wi-Fi got an address or lost the network (runs in the default event loop task) */
+static void on_net_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    schedule();
+}
+
+esp_err_t ftp_init(void)
+{
+    const esp_timer_create_args_t ta = {.callback = reconcile, .name = "ftp_reconcile"};
+    esp_err_t e = esp_timer_create(&ta, &reconcile_timer);
+    if (e == ESP_OK) e = esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_net_event, NULL);
+    if (e == ESP_OK) e = esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, on_net_event, NULL);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "init failed: %s", esp_err_to_name(e));
+        return e;
+    }
+    schedule();   /* Wi-Fi may already be connected, and the saved setting may be on */
+    return ESP_OK;
+}
+
+void ftp_set_enabled(bool on)
+{
+    settings_set_ftp_enabled(on);
+    schedule();
+}
+
+bool ftp_enabled(void)
+{
+    return settings_get()->ftp_enabled;
 }

@@ -40,6 +40,7 @@ esp_err_t settings_init(void)
         if (nvs_get_u32(h, "bt", &v) == ESP_OK && v <= 1) cur.bt_mode = v;
         if (nvs_get_u32(h, "art", &v) == ESP_OK && v <= 1) cur.show_art = v;
         if (nvs_get_u32(h, "usb", &v) == ESP_OK && v <= 1) cur.usb_audio = v;
+        if (nvs_get_u32(h, "ftp", &v) == ESP_OK && v <= 1) cur.ftp_enabled = v;
         nvs_close(h);
     }
     return ESP_OK;
@@ -95,4 +96,11 @@ void settings_set_usb_audio(uint8_t on)
     if (on == cur.usb_audio) return;
     cur.usb_audio = on;
     save_u32("usb", on);
+}
+
+void settings_set_ftp_enabled(uint8_t on)
+{
+    if (on == cur.ftp_enabled) return;
+    cur.ftp_enabled = on;
+    save_u32("ftp", on);
 }

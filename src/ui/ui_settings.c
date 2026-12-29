@@ -70,18 +70,17 @@ static void usb_open_cb(lv_event_t *e)
     ui_usbaudio_open(SCREEN_SETTINGS);
 }
 
-/* One half of the USB pill: a borderless button (the pill draws the outline) filling the pill's height */
-static lv_obj_t *usb_part(lv_obj_t *pill, int32_t width, lv_align_t align, const char *text, lv_event_cb_t cb)
+/* One part of the USB pill: a borderless button (the pill draws the outline), 28 px tall to fit inside it */
+static lv_obj_t *usb_part(lv_obj_t *parent, int32_t width, const char *text, lv_event_cb_t cb)
 {
-    lv_obj_t *b = lv_button_create(pill);
-    lv_obj_set_size(b, width, lv_pct(100));
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, width, 28);
     lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
     theme_button(b);
     lv_obj_set_style_border_width(b, 0, 0);
     lv_obj_set_style_border_width(b, 0, LV_STATE_FOCUSED);
     lv_obj_set_style_border_width(b, 0, LV_STATE_PRESSED);
     lv_obj_set_style_pad_all(b, 0, 0);
-    lv_obj_align(b, align, 0, 0);
     lv_obj_t *l = lv_label_create(b);
     lv_label_set_text(l, text);
     lv_obj_center(l);
@@ -156,7 +155,10 @@ lv_obj_t *ui_settings_create(void)
 
     /* USB pill, split in two (touch-only, like Power). Inside its 2 px outline (94 px of content): the left
      * 67 px "USB: On/Off" toggles the USB sound card (usb_audio.h), a 1 px divider, then the right 26 px
-     * chevron opens the USB audio screen. "USB: Off" is 59 px of text, 4 px clear on each side. */
+     * chevron opens the USB audio screen. "USB: Off" is 59 px of text, 4 px clear on each side.
+     * The chevron is a child of the screen, not of the pill, so its touch area can reach 8 px past it on
+     * every side (LVGL only hit-tests children inside their parent's box): about 42 x 44 px to aim at, taken
+     * from the toggle's right edge and from the arc behind it. */
     lv_obj_t *usb = lv_obj_create(scr);
     lv_obj_remove_style_all(usb);
     lv_obj_set_size(usb, 98, 32);
@@ -166,8 +168,11 @@ lv_obj_t *ui_settings_create(void)
     lv_obj_set_scrollable(usb, false);
     lv_obj_set_clickable(usb, false);   /* only the two parts react */
     lv_obj_align_to(usb, pwr, LV_ALIGN_OUT_RIGHT_MID, 4, 0);
-    usb_part(usb, 67, LV_ALIGN_LEFT_MID, usb_audio_enabled() ? "USB: On" : "USB: Off", usb_cb);
-    usb_part(usb, 26, LV_ALIGN_RIGHT_MID, LV_SYMBOL_RIGHT, usb_open_cb);
+    lv_obj_t *usb_toggle = usb_part(usb, 67, usb_audio_enabled() ? "USB: On" : "USB: Off", usb_cb);
+    lv_obj_align(usb_toggle, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_t *usb_open = usb_part(scr, 26, LV_SYMBOL_RIGHT, usb_open_cb);
+    lv_obj_align_to(usb_open, usb, LV_ALIGN_RIGHT_MID, -2, 0);   /* inside the right end of the outline */
+    lv_obj_set_ext_click_area(usb_open, 8);
     lv_obj_t *divider = lv_obj_create(usb);
     lv_obj_remove_style_all(divider);
     lv_obj_set_size(divider, 1, 16);

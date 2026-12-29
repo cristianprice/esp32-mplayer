@@ -10,7 +10,7 @@
 
 /* Extensions (lower case, without dot) recognised per media type */
 static const char *const audio_ext[] = {"mp3", "ogg", "oga", "wav", "flac", "aac", "m4a", "opus", NULL};
-static const char *const video_ext[] = {"avi", "mp4", "mjpeg", "mjpg", NULL};
+static const char *const video_ext[] = {"avi", "mp4", "mov", "m4v", "mjpeg", "mjpg", NULL};
 static const char *const image_ext[] = {"jpg", "jpeg", "png", "bmp", NULL};
 
 /* True if ext (case-insensitive) is in the NULL-terminated list */

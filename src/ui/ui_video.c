@@ -41,6 +41,7 @@ static bool controls_on;                    /* false once the fade-out has start
 static uint32_t controls_since;             /* lv_tick time the controls were last shown/used */
 static uint32_t last_wake;                  /* lv_tick time of the last idle_wake() */
 static video_state_t last_state;
+static bool open_failed;                    /* the file was refused: no play button, explanation shown */
 
 void ui_video_open(const char *path, screen_id_t back)
 {
@@ -68,6 +69,7 @@ static void show_controls(bool on)
     for (int i = 0; i < 3; i++) {
         lv_obj_t *o = controls[i];
         lv_anim_delete(o, set_opa_cb);                 /* cancel a fade in progress */
+        if (o == controls[1] && open_failed) continue; /* nothing to play: the button stays hidden */
         if (on) {
             lv_obj_set_style_opa(o, LV_OPA_COVER, 0);
             lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
@@ -90,7 +92,14 @@ static void start(void)
 {
     if (audio_state() == AUDIO_PLAYING) audio_pause(true);
     lv_label_set_text(msg, "");
-    if (video_open(play_path) != ESP_OK) lv_label_set_text(msg, "Cannot open this video");
+    open_failed = video_open(play_path) != ESP_OK;
+    if (open_failed) {
+        /* e.g. an H.264 MP4: the engine explains why and how to convert; centred where the button was */
+        const char *why = video_error_text();
+        lv_label_set_text(msg, why ? why : "Cannot open this video");
+        lv_obj_align(msg, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_set_hidden(controls[1], true);
+    }
 }
 
 /* Play/pause button; once the video has ended it becomes "play again". */
@@ -147,7 +156,7 @@ static void frame_cb(lv_timer_t *t)
         last_state = st;
         lv_label_set_text(play_label, st == VIDEO_PLAYING ? LV_SYMBOL_PAUSE
                                       : st == VIDEO_PAUSED ? LV_SYMBOL_PLAY : LV_SYMBOL_REFRESH);
-        if (st == VIDEO_ERROR) lv_label_set_text(msg, "Cannot play this video\n(MJPEG .avi / .mjpeg only)");
+        if (st == VIDEO_ERROR) lv_label_set_text(msg, "Cannot play this video\n(Motion-JPEG only)");
         if (st != VIDEO_PLAYING) show_controls(true);
     }
     if (st == VIDEO_PLAYING) {
@@ -310,7 +319,7 @@ lv_obj_t *ui_video_create(void)
         lv_obj_t *l = lv_label_create(scr);
         lv_obj_set_width(l, 240);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text(l, "No videos in /video or /mjpeg on the SD card\n(MJPEG .avi / .mjpeg)");
+        lv_label_set_text(l, "No videos in /video or /mjpeg on the SD card\n(Motion-JPEG .avi / .mp4 / .mov / .mjpeg)");
         lv_obj_align(l, LV_ALIGN_CENTER, 0, 0);
     } else {
         for (int i = 0; i < n_videos; i++) {

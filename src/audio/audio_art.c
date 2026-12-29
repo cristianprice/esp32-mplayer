@@ -3,12 +3,11 @@
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "jpeg_decoder.h"
-#include "src/libs/lodepng/lodepng.h"
+#include "image_decode.h"
 #include "audio_art.h"
 #include "id3_cover.h"
 
 #define MAX_TAG_BYTES (4 * 1024 * 1024)
-#define MAX_PNG_PIXELS (1024 * 1024)
 #define COVER_EDGE 720
 
 typedef struct {
@@ -104,48 +103,15 @@ static bool decode_jpeg(id3_picture_t pic, audio_art_t *art)
     return true;
 }
 
+/* PNG covers go through the shared image decoder (src/image). LVGL's bundled lodepng returns an
+ * lv_draw_buf_t * from lodepng_decode() rather than a raw byte buffer, so decoding it here by hand read
+ * the wrong memory; image_decode_mem() handles that, the size limits and the downscale to COVER_EDGE.
+ * Its pixels are heap_caps_malloc'd in PSRAM, so audio_art_release() can free them with heap_caps_free(). */
 static bool decode_png(id3_picture_t pic, audio_art_t *art)
 {
-    LodePNGState state;
-    lodepng_state_init(&state);
-    unsigned w = 0, h = 0;
-    unsigned err = lodepng_inspect(&w, &h, &state, pic.data, pic.size);
-    if (err || !w || !h || w > MAX_PNG_PIXELS / h) {
-        lodepng_state_cleanup(&state);
-        return false;
-    }
-
-    uint8_t *rgb = NULL;
-    state.info_raw.colortype = LCT_RGB;
-    state.info_raw.bitdepth = 8;
-    state.decoder.read_text_chunks = 0;
-    state.decoder.max_icc_size = 256 * 1024;
-    /* Include row filters and byte padding for the seven possible interlace passes. */
-    state.decoder.zlibsettings.max_output_size = (size_t)w * h * 8 + (size_t)h * 14;
-    err = lodepng_decode(&rgb, &w, &h, &state, pic.data, pic.size);
-    lodepng_state_cleanup(&state);
-    if (err) {
-        lv_free(rgb);
-        return false;
-    }
-    unsigned longest = w > h ? w : h;
-    unsigned ow = longest > COVER_EDGE ? w * COVER_EDGE / longest : w;
-    unsigned oh = longest > COVER_EDGE ? h * COVER_EDGE / longest : h;
-    if (!ow) ow = 1;
-    if (!oh) oh = 1;
-    uint16_t *pixels = heap_caps_malloc(ow * oh * sizeof(*pixels), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-    if (pixels) {
-        for (unsigned y = 0; y < oh; y++) {
-            const uint8_t *row = rgb + (size_t)y * h / oh * w * 3;
-            for (unsigned x = 0; x < ow; x++) {
-                const uint8_t *p = row + (size_t)x * w / ow * 3;
-                pixels[y * ow + x] = ((p[0] & 0xf8) << 8) | ((p[1] & 0xfc) << 3) | (p[2] >> 3);
-            }
-        }
-    }
-    lv_free(rgb);
-    if (!pixels) return false;
-    *art = (audio_art_t){.width = ow, .height = oh, .pixels = pixels};
+    image_rgb565_t img;
+    if (image_decode_mem(pic.data, pic.size, COVER_EDGE, COVER_EDGE, &img) != IMAGE_OK) return false;
+    *art = (audio_art_t){.width = img.width, .height = img.height, .pixels = img.pixels};
     return true;
 }
 

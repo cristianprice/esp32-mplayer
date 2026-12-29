@@ -6,7 +6,8 @@
  *  - TinyUSB task ("usb", core 0, priority 5, 6 KB stack in PSRAM; it never touches flash or NVS): brings up
  *    the UTMI PHY and the device stack, handles the control requests (sample rate, volume, mute, stream
  *    start/stop) in TinyUSB's callbacks below, connects/disconnects on request and, every POLL_MS, reports a
- *    device-side volume change to the PC. All volume state is owned by this task, so it needs no lock.
+ *    device-side volume change to the PC and sends queued media keys (usb_media_keys.c). All volume state is
+ *    owned by this task, so it needs no lock.
  *  - USB interrupt: tud_audio_rx_done_isr() moves each received packet (125 us of audio at high speed) from
  *    TinyUSB's small internal FIFO into the PSRAM drift FIFO, without waking any task.
  *  - Audio task (audio.c, play_usb()): usb_audio_consume(), usb_audio_read(), usb_audio_stream_alive().
@@ -31,6 +32,7 @@
 #include "uac_core.h"
 #include "usb_audio.h"
 #include "usb_desc.h"
+#include "usb_media_keys.h"
 
 /* Drift FIFO: 8192 frames = 170 ms at 48 kHz. The controller keeps about 40 ms queued; playback starts at
  * 40 ms + one DAC DMA ring (output.c: 6 x 240 frames), since the first writes fill that ring at once. 0.2 % is
@@ -138,6 +140,7 @@ static void usb_task(void *arg)
             ESP_LOGI(TAG, "%s", want ? "Connected to USB" : "Disconnected from USB");
         }
         if (atomic_load(&mounted) && (sync_from_player() || notify_pending)) notify_host();
+        usb_media_keys_poll();
     }
 }
 

@@ -1,14 +1,16 @@
 # USB audio (USB sound card)
 
-The player shows up on a PC as a USB Audio Class 2.0 speaker. Windows 10 (1703 and later), Windows 11, Linux
-and macOS have the class driver built in, so no driver is installed.
+The player shows up on a PC as a USB Audio Class 2.0 speaker, plus a HID "consumer control" device whose
+media keys (Play/Pause, Next, Previous) are the USB audio screen's buttons. Windows 10 (1703 and later),
+Windows 11, Linux and macOS have both class drivers built in, so no driver is installed.
 
 ## Files
 
 | File | What it does |
 |---|---|
 | `usb_audio.c/.h` | Public API, TinyUSB task, audio-class callbacks (rate, volume, mute, stream start/stop), PM lock |
-| `usb_desc.c/.h` | Device, configuration (high and full speed), qualifier and string descriptors |
+| `usb_desc.c/.h` | Device, configuration (high and full speed), qualifier, string and HID report descriptors |
+| `usb_media_keys.c/.h` | Media keys: `usb_audio_media_key()` queues a key, the TinyUSB task sends press + release |
 | `uac_core.c/.h` | Drift FIFO and dB/percent volume mapping. No ESP-IDF code; host test in `tests/uac_core_test.c` |
 | `tusb_config.h` | TinyUSB configuration (the managed `espressif/tinyusb` component reads it from its include path) |
 
@@ -34,10 +36,15 @@ speed, and the descriptors cover both.
 PC --ISO OUT (adaptive, 16-bit stereo)--> Input Terminal 1 --> Feature Unit 2 (master mute, volume) --> Output Terminal 3 (speaker)
                                           Clock Source 4: 44.1 / 48 kHz, set by the PC
 AudioControl interrupt IN endpoint: tells the PC when the volume was changed on the device
+
+Interface 2 (outside the audio function's IAD): HID, no boot protocol, interrupt IN endpoint 0x83
+  report = one 16-bit Consumer Page usage: 0xCD Play/Pause, 0xB5 Next Track, 0xB6 Previous Track, 0 = released
 ```
 
-- VID:PID `303A:4010` (Espressif VID). Product "ESP32 Media Player"; the serial number is the chip's MAC
-  address.
+- VID:PID `303A:4014` (Espressif VID; TinyUSB-style PID for audio + HID. It was `303A:4010` while the device
+  was audio only: Windows binds drivers per VID:PID, so the PID changes with the set of interfaces).
+  Product "ESP32 Media Player"; the serial number is the chip's MAC address. The HID interface is named
+  "ESP32 Media Player Controls".
 - One packet per microframe at high speed (bInterval 1, at most 28 bytes), one per frame at full speed (at
   most 196 bytes).
 - Adaptive synchronisation, with no feedback endpoint: the device follows the PC's clock.
@@ -66,16 +73,23 @@ AudioControl interrupt IN endpoint: tells the PC when the volume was changed on 
 - **Starting a stream:** when the PC opens the stream (alt setting 0 to 1), the player stops the current
   track or radio station and opens the USB audio screen. The stopped track is not resumed later. A local
   track started while the PC keeps its stream open plays normally. The next stream start takes over again,
-  or tap play on the USB audio screen (shown while the PC streams; stop hands the player back).
+  or tap the middle (play) button on the USB audio screen, which takes the PC's stream back in that case.
 - **Ending a stream:** USB playback ends when the PC closes the stream, suspends, is unplugged, or sends
   nothing for 1 s.
 - **Knob:** while USB audio plays, the knob turns the volume and the device notifies the PC (UAC2
   interrupt message, then GET CUR).
 - **Mute:** a PC mute zeroes the samples and keeps the player volume.
 - **Pause:** pausing (Bluetooth headphone button) silences the stream; resuming continues with fresh data.
-- **Media keys:** there is no HID media-key interface. Its main use would be volume keys, which would
-  change the volume twice (the PC's slider is already the device volume). Play/pause/next would need a
-  composite device and a second set of PC drivers to test.
+- **Media keys:** while a PC is connected (configured, not suspended), the USB audio screen shows previous /
+  play-pause / next buttons. Each tap sends one key stroke over the HID interface: a report with the usage,
+  then, as soon as the PC has collected it (one 16 ms interrupt interval), a release report, so the PC never
+  sees a held key. The UI only queues the key (an atomic); the TinyUSB task sends it within one poll
+  (`POLL_MS`, 50 ms). The PC routes media keys to the player that has focus (Windows: the media session
+  shown in the volume flyout; Linux desktops: MPRIS through the desktop's key handling). The middle button is
+  Play/Pause for the PC, except when the PC streams and the device plays something else (or was stopped):
+  then it takes the PC's stream back (`audio_play_usb()`), as the play/stop button did before. No volume
+  keys: the PC's slider already is the device volume, they would change it twice. The knob has no push
+  button, so there is no knob shortcut.
 - **Reopening the screen:** after Back there is no menu entry for the USB audio screen; it opens again at the
   next stream start. A home-menu entry would need `src/ui/ui_home.c`.
 - **On/Off:** Settings **USB: On/Off** is saved. Off disconnects from the bus right away and releases the
@@ -87,6 +101,11 @@ AudioControl interrupt IN endpoint: tells the PC when the volume was changed on 
 - Flash: 34 KB (firmware 3208340 -> 3242516 bytes).
 - Internal RAM: 2.8 KB static (91216 -> 94032 bytes): TinyUSB device state, the DWC2 endpoint table and the
   audio endpoint buffers (DMA-capable), plus this module's small buffers. Present even when USB audio is off.
+- Media keys (HID interface) on top of that: 88 bytes of static internal RAM (TinyUSB's HID interface state
+  12 B and its three 8-byte endpoint/control buffers 24 B, DMA-capable; the other-speed configuration copy
+  grows by 25 B; 5 B in `usb_media_keys.c`; the screen's button pointers; alignment) and 2.4 KB of flash
+  (measured with `esp_idf_size --diff`, firmware 3149486 -> 3151922 bytes flash, DIRAM .bss + .data
+  95664 -> 95752 bytes).
 - Once enabled: a 6 KB task stack and the 32 KB ring, both in PSRAM, plus an estimated 0.8 KB of internal heap
   (task control block about 0.35 KB, which FreeRTOS keeps internal; interrupt, PHY handle, PM lock; not measured).
 - Power: while enabled, the UTMI PHY is on and an `ESP_PM_NO_LIGHT_SLEEP` lock is held. Light sleep would
@@ -129,7 +148,7 @@ Setup:
 
 ### Linux
 
-1. Run `lsusb`. It should show `303a:4010 ... ESP32 Media Player`.
+1. Run `lsusb`. It should show `303a:4014 ... ESP32 Media Player`.
 2. Run `cat /proc/asound/cards`. It should list the "ESP32 Media Player" card. Run `aplay -l` for its card
    number N.
 3. Run `speaker-test -D plughw:N -c 2 -r 48000 -t sine`, then the same with `-r 44100`. Check for
@@ -141,6 +160,30 @@ Setup:
    Repeat the 10-minute listening test.
 6. In `dmesg`, check for usb/snd-usb-audio errors. `cat /proc/asound/cardN/stream0` should show the
    playback interface as ADAPTIVE, S16_LE, 2 channels, rates 44100 and 48000.
+
+### Media keys
+
+Windows 10/11:
+
+1. Device Manager > Human Interface Devices should list "HID-compliant consumer control device" (and "USB
+   Input Device") without a yellow mark, next to the speaker.
+2. Start a player that supports media keys (Spotify, Groove/Media Player, a YouTube tab in Chrome or Edge,
+   VLC). On the device's USB audio screen tap **play/pause**: the PC player pauses and the volume flyout's
+   media panel shows it paused; tap again to resume. Tap **next** and **previous**: the track changes.
+3. With the PC connected but nothing playing ("Connected, not playing"), tap **play**: the last player
+   resumes and the device starts playing its sound.
+4. Stop the USB sound on the device by playing a local track while the PC keeps streaming, then open the USB
+   audio screen again (it opens at the next stream start): the middle button shows play and takes the stream
+   back instead of sending a key.
+5. Hold nothing: a single tap must give exactly one track change (no auto-repeat).
+
+Linux:
+
+1. `lsusb -v -d 303a:4014` shows interface 2, class 3 (HID). `sudo evtest` lists "esp32-mplayer ESP32
+   Media Player Controls" (or similar); select it and tap the buttons: `KEY_PLAYPAUSE`, `KEY_NEXTSONG`,
+   `KEY_PREVIOUSSONG`, each a press (value 1) followed by a release (value 0).
+2. With a desktop session, the keys control the MPRIS player (`playerctl status` shows the change), e.g.
+   with `mpv --input-media-keys=yes` or Spotify.
 
 ### Memory
 

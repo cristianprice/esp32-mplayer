@@ -10,6 +10,9 @@
  *  - The PC's volume and mute are the device's: a volume change on the PC sets audio_set_volume(); a knob turn
  *    (or the headphones' own volume) is reported back to the PC through the UAC2 interrupt endpoint, so the
  *    PC's slider follows (on hosts that support it; the device side works either way).
+ *  - Media keys: the device is also a HID consumer-control device ("ESP32 Media Player Controls"), so the USB
+ *    audio screen's previous / play-pause / next buttons control the PC's player (usb_audio_media_key()). No
+ *    volume keys: the volume is already shared through the audio class, they would apply twice.
  *
  * Tasks: one TinyUSB task (core 0, PSRAM stack: it never writes flash) runs the USB stack and the volume
  * sync; the USB interrupt copies each audio packet into a PSRAM drift FIFO (uac_core.h); the audio task reads
@@ -49,3 +52,13 @@ void usb_audio_consume(bool on);
 size_t usb_audio_read(int16_t *out, size_t frames);
 /* False once the PC has stopped streaming (closed the stream, suspended, unplugged, or sent nothing for 1 s). */
 bool usb_audio_stream_alive(void);
+
+/* ---- Media keys to the PC (usb_media_keys.c) ---- */
+typedef enum {
+    USB_MEDIA_PLAY_PAUSE,
+    USB_MEDIA_NEXT,
+    USB_MEDIA_PREVIOUS,
+} usb_media_key_t;
+/* Sends one key stroke (press + release) to the PC within about 50 ms. Any task. False, and nothing is sent,
+ * unless a PC has configured the device (USB_AUDIO_CONNECTED or USB_AUDIO_STREAMING). */
+bool usb_audio_media_key(usb_media_key_t key);

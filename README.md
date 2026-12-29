@@ -62,16 +62,27 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Photos**: list of the JPEG files in `/pic` on the SD card; pick one to view it (prev/next buttons, tap
   for next) or start a slideshow (6 s per photo;
   decoded with esp_jpeg, large photos are downscaled while decoding; JPEG only).
-- **Video**: Motion-JPEG `.avi` (frame rate from the header, audio ignored), `.mp4`/`.mov`/`.m4v` (each frame
-  timed from the sample table; index at the start or end of the file; files up to 2 GB, as the C library's 32-bit file offsets\n  cannot seek further, although the parser handles 64-bit offsets; audio track found but
-  not played yet) and raw `.mjpeg`/`.mjpg` (25 fps), listed from `/video` and `/mjpeg` or opened from the
-  Library. MP4s with H.264, H.265 or other codecs show "MP4 with H.264 isn't supported - convert to MJPEG"
-  with the ffmpeg command below instead of playing. Decoded by the S31's hardware JPEG
-  codec into double-buffered RGB565; late frames are skipped to keep time. Tap shows/hides play/pause and
-  Back; music is paused while a video plays. Frames are not scaled, so encode at 360x360, e.g.
-  `ffmpeg -i in.mp4 -vf "scale=360:360:force_original_aspect_ratio=decrease,pad=360:360:(ow-iw)/2:(oh-ih)/2" -c:v mjpeg -q:v 5 -an out.avi`
-  (or `out.mp4`: ffmpeg stores MJPEG in `.mp4` as an `mp4v` entry with object type 0x6C, and in `.mov` as
-  `jpeg`; both play). Motion-JPEG B (`mjpb`) and fragmented MP4 are refused.
+- **Video**: Motion-JPEG `.avi` (frame rate from the header), `.mp4`/`.mov`/`.m4v` (each frame timed from the
+  sample table; index at the start or end of the file; files up to 2 GB, as the C library's 32-bit file
+  offsets cannot seek further, although the parser handles 64-bit offsets) and raw `.mjpeg`/`.mjpg` (25 fps,
+  no sound), listed from `/video` and `/mjpeg` or opened from the Library. MP4s with H.264, H.265 or other
+  codecs show "MP4 with H.264 isn't supported - convert to MJPEG" with the ffmpeg command below instead of
+  playing. Decoded by the S31's hardware JPEG codec into double-buffered RGB565. Tap shows/hides play/pause
+  and Back. Frames are not scaled, so encode at 360x360, e.g.
+  `ffmpeg -i in.mp4 -vf "scale=360:360:force_original_aspect_ratio=decrease,pad=360:360:(ow-iw)/2:(oh-ih)/2" -c:v mjpeg -q:v 5 -c:a libmp3lame -b:a 128k out.avi`
+  (or `-c:a aac out.mp4`: ffmpeg stores MJPEG in `.mp4` as an `mp4v` entry with object type 0x6C, and in
+  `.mov` as `jpeg`; both play). Motion-JPEG B (`mjpb`) and fragmented MP4 are refused.
+- **Video sound, in sync**: the first audio stream plays with the picture through the normal output (DAC, or
+  the Bluetooth headphones when connected): AVI with PCM (8/16-bit), MP3 or AAC; MP4/MOV with AAC (also
+  HE-AAC), MP3 or PCM (`sowt`, `twos`, `lpcm`, `raw `). The sound is the master clock: each picture is shown
+  when the sound reaches its time (the DAC's DMA queue and, on Bluetooth, the buffered audio plus about
+  180 ms of headphone latency are taken into account), late pictures are skipped, early ones wait.
+  Pause stops both. The sound is read about 2 s ahead into a PSRAM ring with its own file handle, so the SD
+  card is not made to seek back and forth for every frame. MP4 edit lists are honoured (ffmpeg's AAC priming,
+  1024 samples, is skipped). While a video plays the knob is the volume. Starting a video with sound stops
+  the music. Files without sound, or with an unsupported sound format (e.g. AC-3, Opus, 24-bit float), play
+  silently with a short "Playing without sound" note. The timer alarm interrupts the sound; the picture
+  carries on silently.
 - **Internet radio**: stations grouped by genre, read from `/sdcard/radio.json` (created with chill, rock and
   mixed defaults on first use; edit it over FTP). MP3, AAC/AAC+, OGG and FLAC streams over HTTP or HTTPS,
   redirects followed, song title shown from ICY metadata. A 192 KB buffer absorbs network hiccups (rim arc
@@ -99,7 +110,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 ## Planned
 
-Video soundtrack, cover art from FLAC/M4A/OGG tags, spectrum visualiser, USB audio.
+Cover art from FLAC/M4A/OGG tags, spectrum visualiser, USB audio, seeking in videos.
 
 ## Build and flash
 
@@ -122,9 +133,12 @@ Host tests for the platform-independent code:
 cc -Isrc/audio tests/id3_cover_test.c src/audio/id3_cover.c && ./a.out
 cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
 sh tests/mp4_test.sh    # MP4/MOV demuxer on clips made by ffmpeg (needs ffmpeg + ffprobe)
+sh tests/avi_test.sh    # AVI header + audio/video chunk walker on ffmpeg clips (PCM, 8-bit, MP3, AAC sound)
+cc -Isrc/audio tests/avsync_test.c src/audio/avsync.c && ./a.out   # A/V clock, AAC config/ADTS, PCM order
 ```
 
 ## Source layout
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
-`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `radio`, `clock`, `video` (playback engine + MP4/MOV demuxer), `bt`, `ui`, `diag`.
+`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `radio`, `clock`, `video` (playback engine, MP4/MOV demuxer, AVI parser), `bt`, `ui`, `diag`. The video sound track
+lives in `audio` (`av_audio.c`: ring, decoding on the audio task, audio clock; `avsync.c`: its pure maths).

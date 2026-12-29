@@ -4,11 +4,25 @@
  *             in_buf (one compressed JPEG)
  *             --(hardware JPEG decoder, 2D-DMA)--> out_buf[0|1] (RGB565) --(video_take_frame)--> UI
  *
+ *             SD file --(second FILE handle: AVI '##wb' chunks or MP4 audio samples, read ahead)-->
+ *             av_audio ring (PSRAM) --(audio task: decode, output)--> DAC / Bluetooth
+ *
+ * Sound and sync: the player task is also the producer of the sound track (av_audio.h). It reads the audio
+ * packets with their own file handle and reader position, in bursts that keep about AV_AUDIO_AHEAD_MS queued,
+ * so the picture reader is not made to seek back and forth for every frame. The audio clock is the master:
+ * each picture has a presentation time (pts) and is shown when the clock reaches it, skipped (not decoded)
+ * when the clock is already more than a frame past it, and held back when it is early. Without a running
+ * audio clock (no sound track, not started yet, ended, failed, interrupted by the timer alarm) a wall clock
+ * takes over from the last audio time, so the picture never jumps.
+ *
  * Buffer hand-over between the player task and the UI (LVGL) thread uses two indexes under a spinlock:
  *   shown   - buffer currently referenced by the display (never written by the decoder)
  *   pending - buffer decoded but not yet taken by the UI (never written either)
  * The decoder only writes the buffer that is neither, which with two buffers means it waits until the UI has
  * taken the previous frame. The UI polls often (every few ms), so this wait is short.
+ *
+ * Memory: every buffer is PSRAM (pictures, scan window, MP4 table windows, the audio reader's stdio buffer, the
+ * sound ring); the task stack is internal RAM because the task reads files (FATFS may touch flash).
  */
 #include <stdio.h>
 #include <string.h>
@@ -24,7 +38,9 @@
 #include "esp_heap_caps.h"
 #include "driver/jpeg_decode.h"
 #include "video.h"
+#include "avi.h"
 #include "mp4.h"
+#include "av_audio.h"
 #include "power.h"
 
 #define TAG "video"
@@ -35,10 +51,15 @@
 #define MAX_OUT_PIXELS    (1024 * 1024)           /* refuse absurd picture sizes (4 MB of RGB565 per buffer) */
 #define DECODE_TIMEOUT_MS 200
 #define TASK_STACK        6144
-#define TASK_PRIO         4                       /* below the audio task (6) so music never stutters */
+#define TASK_PRIO         4                       /* below the audio task (6) so the sound never stutters */
 #define MAX_DROP_RUN      4                       /* after this many skipped pictures in a row, show one anyway */
 #define MIN_FPS 1
 #define MAX_FPS 60
+#define LATE_MIN_US       40000                   /* a picture this late (or a frame period, if longer) is skipped */
+#define AUDIO_FILL_BYTES  (32 * 1024)             /* audio read per refill step, so one burst never holds a frame */
+#define AUDIO_ITEM_MS     50                      /* PCM is queued in pieces of this length */
+#define AUDIO_FILE_BUF    4096                    /* stdio buffer of the audio reader (PSRAM) */
+#define AUDIO_START_MS    2000                    /* longest wait for the sound to start before the first picture */
 
 typedef enum { FMT_MJPEG, FMT_AVI, FMT_MP4 } container_t;
 
@@ -57,7 +78,10 @@ static FILE *fp;
 static container_t fmt;
 static uint32_t frame_us;               /* frame period in microseconds (MP4: the average) */
 static uint32_t cur_us;                 /* how long the picture just read stays on screen */
+static int64_t cur_pts;                 /* presentation time of the picture just read (us from the start) */
+static uint64_t frame_no;               /* pictures read so far (raw MJPEG, AVI) */
 static char err_text[200];              /* video_error_text(); written by video_open() only */
+static char note_text[100];             /* video_note_text(); written by video_open() only */
 
 static uint8_t *in_buf;                 /* one compressed picture, DMA-readable */
 static size_t in_cap;
@@ -66,6 +90,7 @@ static uint8_t *sbuf;                   /* raw MJPEG: scan window over the file 
 static size_t s_len, s_pos;             /* bytes in the window / scan position */
 static bool s_eof;
 
+static avi_info_t avi;                  /* AVI: header (streams, time bases, 'movi' range) */
 static long movi_end;                   /* AVI: file offset where the 'movi' list (the frames) ends */
 
 static mp4_file_t mp4;                  /* MP4: tracks found in 'moov' (mp4.io reads through fp) */
@@ -74,6 +99,31 @@ static mp4_iter_t mp4_it;               /* MP4: video sample iterator; its table
 static uint8_t *out_buf[2];             /* decoded pictures (RGB565), DMA-writable */
 static size_t out_cap;                  /* allocated size of each */
 static video_frame_t out_info[2];       /* size/stride of the picture in each buffer */
+
+/* ---- sound track producer (player task) ---- */
+static bool has_audio;                  /* a sound track is open in av_audio (ar is then valid) */
+static FILE *afp;                       /* second handle on the file: the audio reader's own position */
+static uint8_t *afp_buf;                /* its stdio buffer (PSRAM) */
+/* The audio reader's state, in PSRAM for the playback (internal RAM is the scarce resource) */
+typedef struct {
+    av_audio_format_t fmt;
+    avi_io_t avi_io;                    /* AVI: chunk walker over afp */
+    avi_iter_t avi_it;
+    uint64_t chunks, bytes;             /* AVI: audio chunks / bytes before the next one (for its time) */
+    mp4_io_t mp4_io;                    /* MP4: sample iterator over afp */
+    mp4_iter_t mp4_it;
+    struct {
+        bool have;
+        uint64_t off;
+        uint32_t size;
+        int64_t pts;                    /* us */
+    } pkt;                              /* the audio packet being queued (PCM may go in several pieces) */
+    uint32_t item_max;                  /* bytes queued per ring item (PCM: AUDIO_ITEM_MS, frame-aligned) */
+    uint32_t frame_bytes;               /* PCM bytes per frame (all channels); 0 for compressed */
+    bool eof, filling, primed;
+} audio_reader_t;
+static audio_reader_t *ar;
+static int64_t wall_base;               /* without the audio clock: media time = esp_timer - wall_base */
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -104,6 +154,11 @@ const char *video_error_text(void)
     return err_text[0] ? err_text : NULL;
 }
 
+const char *video_note_text(void)
+{
+    return note_text[0] ? note_text : NULL;
+}
+
 static void set_state(video_state_t s)
 {
     portENTER_CRITICAL(&lock);
@@ -112,9 +167,19 @@ static void set_state(video_state_t s)
     power_activity(POWER_ACT_VIDEO, s != VIDEO_IDLE);   /* full CPU speed, no light sleep while a clip is open */
 }
 
-/* Frees everything allocated for one playback (the decoder engine itself is kept for the next one). */
+/* Frees everything allocated for one playback (the decoder engine itself is kept for the next one). The
+ * player task must have stopped: it is the sound ring's producer. */
 static void free_buffers(void)
 {
+    av_audio_close();
+    has_audio = false;
+    if (ar) mp4_iter_free(&ar->mp4_it);
+    heap_caps_free(ar);
+    ar = NULL;
+    if (afp) fclose(afp);
+    afp = NULL;
+    heap_caps_free(afp_buf);
+    afp_buf = NULL;
     mp4_iter_free(&mp4_it);
     if (fp) fclose(fp);
     fp = NULL;
@@ -125,6 +190,18 @@ static void free_buffers(void)
     in_buf = sbuf = out_buf[0] = out_buf[1] = NULL;
     in_cap = out_cap = 0;
     memset(out_info, 0, sizeof(out_info));
+}
+
+/* File read callback shared by the MP4 and AVI parsers: reads through ctx (the audio reader's handle) or, when
+ * ctx is NULL, through fp. Offsets are 64-bit in the file formats; if this C library's off_t is only 32-bit,
+ * data beyond 2 GB cannot be reached: the read fails (playback stops with an error) instead of the offset
+ * wrapping around to the wrong place. */
+static int file_read_at(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    FILE *f = ctx ? ctx : fp;
+    if (sizeof(off_t) < 8 && off + len > (uint64_t)INT32_MAX) return -1;
+    if (fseeko(f, (off_t)off, SEEK_SET)) return -1;
+    return fread(buf, 1, len, f) == len ? 0 : -1;
 }
 
 /* ------------------------------------------------------------------ raw MJPEG reader */
@@ -186,39 +263,23 @@ static int mjpeg_next(size_t *len)
 
 /* ------------------------------------------------------------------ AVI reader */
 
-/* Walks the RIFF header: takes the frame period from the main header ('avih' inside LIST 'hdrl') and stops at
- * the start of LIST 'movi', which holds the stream chunks. Index ('idx1') and other chunks are not needed
- * because frames are read in file order. */
+/* Parses the header (avi.c): frame period, streams, the 'movi' range. Pictures are then read in file order
+ * from the start of 'movi' through fp; the audio stream has its own reader (audio_setup_avi). */
 static esp_err_t avi_open(void)
 {
-    uint8_t h[12];
-    if (fread(h, 1, 12, fp) != 12 || !is_fourcc(h, "RIFF") || !is_fourcc(h + 8, "AVI ")) {
-        return ESP_ERR_INVALID_RESPONSE;
-    }
-    for (;;) {
-        if (fread(h, 1, 8, fp) != 8) return ESP_ERR_NOT_FOUND;   /* no 'movi' list */
-        uint32_t size = le32(h + 4);
-        if (!is_fourcc(h, "LIST")) {
-            fseek(fp, size + (size & 1), SEEK_CUR);              /* chunks are padded to an even size */
-            continue;
-        }
-        if (fread(h + 8, 1, 4, fp) != 4) return ESP_ERR_NOT_FOUND;
-        long content = ftell(fp);                                /* first byte after the list type */
-        if (is_fourcc(h + 8, "movi")) {
-            movi_end = content + size - 4;
-            return ESP_OK;
-        }
-        if (is_fourcc(h + 8, "hdrl")) {
-            /* 'avih' comes first in 'hdrl'; its first field (dwMicroSecPerFrame) is the frame period */
-            uint8_t a[12];
-            if (fread(a, 1, 12, fp) == 12 && is_fourcc(a, "avih") && le32(a + 8)) frame_us = le32(a + 8);
-        }
-        fseek(fp, content + size - 4 + (size & 1), SEEK_SET);
-    }
+    struct stat st;
+    if (fstat(fileno(fp), &st) != 0 || st.st_size < 0) return ESP_ERR_INVALID_SIZE;
+    avi_io_t io = {.read_at = file_read_at, .ctx = NULL, .size = (uint64_t)st.st_size};
+    avi_err_t e = avi_parse(&avi, &io);
+    if (e != AVI_OK) return e == AVI_ERR_IO ? ESP_FAIL : ESP_ERR_INVALID_RESPONSE;
+    if (avi.frame_us) frame_us = avi.frame_us;
+    movi_end = (long)avi.movi_end;
+    return fseek(fp, (long)avi.movi_start, SEEK_SET) == 0 ? ESP_OK : ESP_FAIL;
 }
 
 /* Reads the next video chunk ('##dc', a compressed picture) into in_buf, skipping audio and other chunks.
- * Returns 1 with *len set (0 = empty chunk, meaning "repeat the previous picture"), 0 at the end, -1 on error. */
+ * Returns 1 with *len set (0 = empty chunk, meaning "repeat the previous picture"), 0 at the end, -1 on error.
+ * Sets cur_pts from the video stream's time base (more exact than the rounded avih frame period). */
 static int avi_next(size_t *len)
 {
     uint8_t c[8];
@@ -229,7 +290,11 @@ static int avi_next(size_t *len)
             fseek(fp, 4, SEEK_CUR);
             continue;
         }
-        if (c[2] == 'd' && c[3] == 'c') {
+        if (c[2] == 'd' && (c[3] == 'c' || c[3] == 'b')) {
+            const avi_stream_t *v = &avi.video;
+            cur_pts = v->scale && v->rate ? (int64_t)(frame_no * v->scale * 1000000 / v->rate)
+                                          : (int64_t)(frame_no * frame_us);
+            frame_no++;
             if (size == 0) {
                 *len = 0;
                 return 1;
@@ -241,6 +306,9 @@ static int avi_next(size_t *len)
                 return 1;
             }
             ESP_LOGW(TAG, "picture of %u bytes is too large, skipped", (unsigned)size);
+            fseek(fp, size + (size & 1), SEEK_CUR);
+            *len = 0;                        /* keeps the timing: the previous picture stays */
+            return 1;
         }
         fseek(fp, size + (size & 1), SEEK_CUR);
     }
@@ -248,16 +316,6 @@ static int avi_next(size_t *len)
 }
 
 /* ------------------------------------------------------------------ MP4 / MOV reader */
-
-/* mp4_io_t read callback over fp. Offsets are 64-bit in the file format; if this C library's off_t is only
- * 32-bit, data beyond 2 GB cannot be reached: the read fails (playback stops with an error) instead of the
- * offset wrapping around to the wrong place. */
-static int mp4_read_at(void *ctx, uint64_t off, void *buf, size_t len)
-{
-    if (sizeof(off_t) < 8 && off + len > (uint64_t)INT32_MAX) return -1;
-    if (fseeko(fp, (off_t)off, SEEK_SET)) return -1;
-    return fread(buf, 1, len, fp) == len ? 0 : -1;
-}
 
 /* Fills err_text for a file mp4_open() refused, naming the codec when that is the reason */
 static void mp4_explain(mp4_err_t e)
@@ -272,7 +330,7 @@ static void mp4_explain(mp4_err_t e)
 }
 
 /* Parses the index ('moov') and prepares the video sample iterator. The frame period shown by video_fps()
- * is the track's average; pacing uses each sample's own duration (mp4_next sets cur_us). */
+ * is the track's average; pacing uses each sample's own time (mp4_next sets cur_pts and cur_us). */
 static esp_err_t mp4_open_file(const char *path)
 {
     struct stat st;
@@ -285,7 +343,7 @@ static esp_err_t mp4_open_file(const char *path)
         ESP_LOGE(TAG, "MP4 larger than 2 GB");
         return ESP_ERR_INVALID_SIZE;
     }
-    mp4_io_t io = {.read_at = mp4_read_at, .ctx = NULL, .size = (uint64_t)st.st_size};
+    mp4_io_t io = {.read_at = file_read_at, .ctx = NULL, .size = (uint64_t)st.st_size};
     mp4_err_t e = mp4_open(&mp4, &io);
     if (e != MP4_OK) {
         ESP_LOGE(TAG, "MP4: %s%s%s", mp4_err_str(e), e == MP4_ERR_CODEC ? ": " : "",
@@ -300,10 +358,6 @@ static esp_err_t mp4_open_file(const char *path)
     }
     ESP_LOGI(TAG, "MP4: %s '%s' %ux%u, %" PRIu32 " frames%s", v->codec_name, v->fourcc, v->width, v->height,
              v->sample_count, v->co64 ? ", 64-bit offsets" : "");
-    if (mp4.audio.present) {
-        ESP_LOGI(TAG, "MP4 audio track (not played yet): %s, %" PRIu32 " Hz, %u ch", mp4.audio.codec_name,
-                 mp4.audio.sample_rate, mp4.audio.channels);
-    }
     return mp4_iter_init(&mp4_it, &mp4.io, v) == MP4_OK ? ESP_OK : ESP_ERR_NO_MEM;
 }
 
@@ -317,15 +371,307 @@ static int mp4_next(size_t *len)
     if (r <= 0) return r;
     uint64_t us = (uint64_t)s.duration * 1000000 / mp4.video.timescale;
     cur_us = us ? (us > 1000000 / MIN_FPS ? 1000000 / MIN_FPS : (uint32_t)us) : frame_us;
+    cur_pts = mp4_time_us(&mp4, &mp4.video, s.dts);
     *len = 0;
     if (s.size == 0) return 1;
     if (s.size > in_cap) {
         ESP_LOGW(TAG, "picture of %" PRIu32 " bytes is too large, skipped", s.size);
         return 1;
     }
-    if (mp4_read_at(NULL, s.offset, in_buf, s.size)) return -1;
+    if (file_read_at(NULL, s.offset, in_buf, s.size)) return -1;
     *len = s.size;
     return 1;
+}
+
+/* ------------------------------------------------------------------ sound track: setup */
+
+/* Sets note_text to say the video plays without sound, and why */
+static void no_sound(const char *why)
+{
+    snprintf(note_text, sizeof(note_text), "Playing without sound:\n%s", why);
+    ESP_LOGW(TAG, "no sound: %s", why);
+}
+
+/* Opens the second file handle the audio reader uses, with a PSRAM stdio buffer (a default one would come
+ * from internal RAM, which is scarce with Bluetooth on) */
+static bool open_audio_file(const char *path)
+{
+    afp = fopen(path, "rb");
+    if (!afp) return false;
+    afp_buf = heap_caps_malloc(AUDIO_FILE_BUF, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (afp_buf) setvbuf(afp, (char *)afp_buf, _IOFBF, AUDIO_FILE_BUF);
+    return true;
+}
+
+/* AVI: maps the WAVEFORMATEX to a sound track format. False (with note_text set) if it cannot be played. */
+static bool audio_format_avi(void)
+{
+    if (!avi.audio.present) {
+        no_sound("the file has no sound track");
+        return false;
+    }
+    ar->fmt.sample_rate = avi.sample_rate;
+    ar->fmt.channels = avi.channels;
+    ar->fmt.bits = avi.bits;
+    ar->fmt.byte_rate = avi.avg_bytes;
+    ar->fmt.start_us = avi_audio_time_us(&avi, 0, 0);
+    switch (avi.format_tag) {
+    case AVI_WAVE_PCM:
+        ar->fmt.codec = AV_CODEC_PCM;   /* little-endian; 8-bit is unsigned as in WAV */
+        break;
+    case AVI_WAVE_MP3:
+        ar->fmt.codec = AV_CODEC_MP3;
+        break;
+    case AVI_WAVE_AAC:
+        ar->fmt.codec = AV_CODEC_AAC;
+        ar->fmt.asc_len = avi.extra_len < sizeof(ar->fmt.asc) ? avi.extra_len : sizeof(ar->fmt.asc);
+        memcpy(ar->fmt.asc, avi.extra, ar->fmt.asc_len);
+        break;
+    default: {
+        char why[48];
+        snprintf(why, sizeof(why), "audio format 0x%04X isn't supported", avi.format_tag);
+        no_sound(why);
+        return false;
+    }
+    }
+    return true;
+}
+
+/* MP4: maps the audio track to a sound track format. False (with note_text set) if it cannot be played. */
+static bool audio_format_mp4(void)
+{
+    const mp4_track_t *a = &mp4.audio;
+    if (!a->present) {
+        no_sound("the file has no sound track");
+        return false;
+    }
+    ar->fmt.sample_rate = a->sample_rate;
+    ar->fmt.channels = a->channels;
+    ar->fmt.bits = a->bits;
+    ar->fmt.start_us = mp4_time_us(&mp4, a, 0);   /* negative by the AAC priming the edit list skips */
+    ar->fmt.byte_rate = 40000;                    /* compressed: up to 320 kbit/s */
+    switch (a->codec) {
+    case MP4_CODEC_PCM:
+        ar->fmt.codec = AV_CODEC_PCM;
+        ar->fmt.big_endian = a->big_endian && a->bits > 8;
+        ar->fmt.signed8 = a->bits == 8 && strcmp(a->fourcc, "raw ") != 0;   /* only 'raw ' is unsigned */
+        ar->fmt.byte_rate = a->sample_rate * a->channels * (a->bits / 8);
+        break;
+    case MP4_CODEC_AAC:
+        ar->fmt.codec = AV_CODEC_AAC;
+        ar->fmt.asc_len = a->dsi_len < sizeof(ar->fmt.asc) ? a->dsi_len : sizeof(ar->fmt.asc);
+        memcpy(ar->fmt.asc, a->dsi, ar->fmt.asc_len);
+        break;
+    case MP4_CODEC_MP3:
+        ar->fmt.codec = AV_CODEC_MP3;
+        break;
+    default: {
+        char why[48];
+        snprintf(why, sizeof(why), "%s audio isn't supported", a->codec_name ? a->codec_name : "this");
+        no_sound(why);
+        return false;
+    }
+    }
+    if (a->codec == MP4_CODEC_PCM && a->sample_size && a->sample_size != a->channels * (a->bits / 8)) {
+        /* Old QuickTime files may count PCM in other units; the sample sizes would not match the frames */
+        no_sound("this PCM layout isn't supported");
+        return false;
+    }
+    return true;
+}
+
+/* Prepares the sound track of the open file: format, audio reader, av_audio session. Any failure only
+ * means the video plays silently (note_text says why). */
+static void audio_setup(const char *path)
+{
+    has_audio = false;
+    if (fmt == FMT_MJPEG) return;   /* raw MJPEG has no sound; nothing to say about it */
+    ar = heap_caps_calloc(1, sizeof(*ar), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);   /* zeroed: nothing queued */
+    if (!ar) {
+        no_sound("out of memory");
+        return;
+    }
+    ar->filling = true;
+
+    bool ok = fmt == FMT_AVI ? audio_format_avi() : audio_format_mp4();
+    if (!ok) return;
+    if (!open_audio_file(path)) {
+        no_sound("cannot open the file twice");
+        return;
+    }
+    struct stat st;
+    uint64_t size = fstat(fileno(afp), &st) == 0 && st.st_size > 0 ? (uint64_t)st.st_size : 0;
+    if (fmt == FMT_AVI) {
+        ar->avi_io = (avi_io_t){.read_at = file_read_at, .ctx = afp, .size = size};
+        avi_iter_init(&ar->avi_it, &avi, &ar->avi_io, avi.audio.stream, "wb");
+    } else {
+        ar->mp4_io = (mp4_io_t){.read_at = file_read_at, .ctx = afp, .size = size};
+        if (mp4_iter_init(&ar->mp4_it, &ar->mp4_io, &mp4.audio) != MP4_OK) {
+            no_sound("out of memory");
+            return;
+        }
+    }
+
+    /* PCM goes in AUDIO_ITEM_MS pieces (whole frames); compressed packets go one per item */
+    ar->frame_bytes = ar->fmt.codec == AV_CODEC_PCM ? ar->fmt.channels * (ar->fmt.bits / 8) : 0;
+    ar->item_max = AV_AUDIO_ITEM_MAX;
+    if (ar->frame_bytes) {
+        uint32_t want = ar->fmt.sample_rate * AUDIO_ITEM_MS / 1000 * ar->frame_bytes;
+        if (want && want < ar->item_max) ar->item_max = want;
+        ar->item_max -= ar->item_max % ar->frame_bytes;
+        if (!ar->item_max) ar->item_max = ar->frame_bytes;
+    }
+
+    esp_err_t err = av_audio_open(&ar->fmt);
+    if (err != ESP_OK) {
+        no_sound(err == ESP_ERR_NOT_SUPPORTED ? "this audio format isn't supported" : "audio unavailable");
+        return;
+    }
+    has_audio = true;
+    ESP_LOGI(TAG, "sound: codec %d, %" PRIu32 " Hz, %u ch, starts at %" PRId64 " us", ar->fmt.codec,
+             ar->fmt.sample_rate, ar->fmt.channels, ar->fmt.start_us);
+}
+
+/* ------------------------------------------------------------------ sound track: reading ahead */
+
+/* Fetches the next audio packet (location, size, time) into ar->pkt. 1 ok, 0 end, -1 read error. */
+static int audio_fetch(void)
+{
+    if (fmt == FMT_AVI) {
+        avi_chunk_t c;
+        int r = avi_iter_next(&ar->avi_it, &c);
+        if (r <= 0) return r;
+        ar->pkt.off = c.offset;
+        ar->pkt.size = c.size;
+        ar->pkt.pts = avi_audio_time_us(&avi, ar->chunks, ar->bytes);
+        ar->chunks++;
+        ar->bytes += c.size;
+        return 1;
+    }
+    mp4_sample_t s;
+    int r = mp4_iter_next_run(&ar->mp4_it, &s, ar->item_max);
+    if (r <= 0) return r;
+    ar->pkt.off = s.offset;
+    ar->pkt.size = s.size;
+    ar->pkt.pts = mp4_time_us(&mp4, &mp4.audio, s.dts);
+    return 1;
+}
+
+static void audio_mark_primed(void)
+{
+    if (!ar->primed) av_audio_primed();
+    ar->primed = true;
+}
+
+/* Tops up the sound ring. Called often by the player task (between pictures and while waiting); does nothing
+ * until less than half of AV_AUDIO_AHEAD_MS is queued, then reads up to AV_AUDIO_AHEAD_MS ahead of the clock
+ * in steps of at most AUDIO_FILL_BYTES per call. Never waits: a full ring just ends the step. */
+static void audio_fill(void)
+{
+    if (!has_audio || ar->eof) return;
+    if (av_audio_done()) {      /* the sound stopped (error, alarm): stop reading for it */
+        ar->eof = true;
+        return;
+    }
+    int64_t clock;
+    if (!av_audio_clock_us(&clock)) clock = ar->fmt.start_us;   /* not started yet: measure from the start */
+    const int64_t ahead = AV_AUDIO_AHEAD_MS * 1000LL;
+    if (!ar->filling) {
+        if (ar->pkt.have && ar->pkt.pts - clock >= ahead / 2) return;
+        ar->filling = true;
+    }
+    for (size_t budget = AUDIO_FILL_BYTES; budget;) {
+        if (!ar->pkt.have) {
+            int r = audio_fetch();
+            if (r <= 0) {
+                if (r < 0) ESP_LOGW(TAG, "audio read error, sound ends here");
+                ar->eof = true;
+                av_audio_eof();
+                return;
+            }
+            ar->pkt.have = true;
+        }
+        if (ar->pkt.pts - clock >= ahead) {
+            ar->filling = false;
+            audio_mark_primed();
+            return;
+        }
+        size_t len = ar->pkt.size;
+        if (ar->frame_bytes) {
+            if (len > ar->item_max) len = ar->item_max;
+        } else if (len > AV_AUDIO_ITEM_MAX) {
+            ESP_LOGW(TAG, "audio packet of %" PRIu32 " bytes skipped", ar->pkt.size);
+            ar->pkt.have = false;
+            continue;
+        }
+        if (len == 0) {
+            ar->pkt.have = false;
+            continue;
+        }
+        uint8_t *p = av_audio_push_begin(len);
+        if (!p) {               /* ring full: enough queued */
+            ar->filling = false;
+            audio_mark_primed();
+            return;
+        }
+        if (file_read_at(afp, ar->pkt.off, p, len)) {
+            /* The reserved item cannot be taken back: queue silence (PCM) or a frame the decoder drops */
+            memset(p, 0, len);
+            av_audio_push_end(p);
+            ESP_LOGW(TAG, "audio read error, sound ends here");
+            ar->eof = true;
+            av_audio_eof();
+            return;
+        }
+        av_audio_push_end(p);
+        budget -= len < budget ? len : budget;
+        ar->pkt.off += len;
+        ar->pkt.size -= len;
+        if (ar->frame_bytes && ar->fmt.sample_rate) {
+            ar->pkt.pts += (int64_t)(len / ar->frame_bytes) * 1000000 / ar->fmt.sample_rate;
+        }
+        if (ar->pkt.size == 0) ar->pkt.have = false;
+    }
+}
+
+/* ------------------------------------------------------------------ media clock */
+
+/* Media time now (us from the start of the file): the audio clock when it runs (then the wall clock is
+ * re-based on it, so a later fall-back continues from there), else the wall clock. */
+static int64_t media_now(bool *from_audio)
+{
+    int64_t now = esp_timer_get_time(), a;
+    if (has_audio && av_audio_clock_us(&a)) {
+        wall_base = now - a;
+        if (from_audio) *from_audio = true;
+        return a;
+    }
+    if (from_audio) *from_audio = false;
+    return now - wall_base;
+}
+
+/* Blocks while paused (sound paused too). The wall clock is shifted by the pause length; the audio clock was
+ * frozen by av_audio. Returns false if a stop was requested. */
+static bool hold_while_paused(void)
+{
+    if (state != VIDEO_PAUSED) return !stop_req;
+    int64_t since = esp_timer_get_time();
+    while (state == VIDEO_PAUSED && !stop_req) vTaskDelay(pdMS_TO_TICKS(20));
+    wall_base += esp_timer_get_time() - since;
+    return !stop_req;
+}
+
+/* Before the first picture: lets the sound start, so the picture does not run ahead and then freeze while
+ * the output fills. Gives up after AUDIO_START_MS (the video then runs from the wall clock). */
+static void wait_audio_start(void)
+{
+    if (!has_audio) return;
+    int64_t until = esp_timer_get_time() + AUDIO_START_MS * 1000LL, t;
+    while (!stop_req && esp_timer_get_time() < until && !av_audio_done() && !av_audio_clock_us(&t)) {
+        audio_fill();
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (!av_audio_clock_us(&t)) ESP_LOGW(TAG, "sound did not start, video runs on its own clock");
 }
 
 /* ------------------------------------------------------------------ decoding */
@@ -385,7 +731,7 @@ static esp_err_t decode(size_t len, int dst)
 /* ------------------------------------------------------------------ player task */
 
 /* Waits until a buffer is free for the decoder (neither on screen nor waiting for the UI) and returns its
- * index, or -1 if a stop was requested meanwhile. */
+ * index, or -1 if a stop was requested meanwhile. Keeps the sound fed while waiting. */
 static int wait_free_buffer(void)
 {
     for (;;) {
@@ -395,46 +741,64 @@ static int wait_free_buffer(void)
         if (pending < 0) idx = shown == 0 ? 1 : 0;
         portEXIT_CRITICAL(&lock);
         if (idx >= 0) return idx;
+        audio_fill();
         vTaskDelay(pdMS_TO_TICKS(2));
+    }
+}
+
+/* Holds the decoded picture until the media clock reaches pts, feeding the sound meanwhile. False on stop. */
+static bool wait_until(int64_t pts)
+{
+    for (;;) {
+        if (!hold_while_paused()) return false;
+        int64_t early = pts - media_now(NULL);
+        if (early <= 1000) return true;
+        audio_fill();
+        int64_t ms = early / 1000;
+        vTaskDelay(pdMS_TO_TICKS(ms > 10 ? 10 : ms));   /* short steps: pause, stop and refills stay prompt */
     }
 }
 
 static void player_task(void *arg)
 {
-    int64_t due = esp_timer_get_time();      /* when the next picture should appear */
     unsigned shown_frames = 0, dropped = 0, drop_run = 0;
+    bool first = true;
+
+    /* Prefill the sound ring (about AV_AUDIO_AHEAD_MS) before anything is shown */
+    while (has_audio && !ar->primed && !ar->eof && !stop_req) audio_fill();
 
     while (!stop_req) {
-        /* Paused: hold the current picture, then restart pacing from "now" so the video does not rush. */
-        if (state == VIDEO_PAUSED) {
-            vTaskDelay(pdMS_TO_TICKS(20));
-            due = esp_timer_get_time();
-            continue;
-        }
+        if (!hold_while_paused()) break;
 
         size_t len = 0;
         cur_us = frame_us;                   /* MP4 samples carry their own duration: mp4_next() sets it */
-        int r = fmt == FMT_AVI ? avi_next(&len) : fmt == FMT_MP4 ? mp4_next(&len) : mjpeg_next(&len);
+        int r;
+        if (fmt == FMT_AVI) {
+            r = avi_next(&len);
+        } else if (fmt == FMT_MP4) {
+            r = mp4_next(&len);
+        } else {
+            cur_pts = (int64_t)(frame_no++ * frame_us);
+            r = mjpeg_next(&len);
+        }
         if (r <= 0) {
             set_state(r == 0 ? VIDEO_ENDED : VIDEO_ERROR);
             break;
         }
+        audio_fill();
+        if (len == 0) continue;              /* "repeat the previous picture": it simply stays */
 
-        /* Behind schedule by more than a frame (slow SD read or a big picture): skip decoding this one to
-         * catch up. Reading still happens, decoding is what is saved. If even reading cannot keep up, skipping
-         * would never end, so after a few skips one picture is shown and the schedule restarts from now. */
-        int64_t now = esp_timer_get_time();
-        if (len == 0) {
-            due += cur_us;
-            continue;
-        }
-        if (now > due + frame_us) {
+        /* Behind the clock by more than a frame (slow SD read, big picture, or the sound ran ahead): skip
+         * decoding this one to catch up. If even reading cannot keep up, skipping would never end, so after a
+         * few skips one picture is shown anyway; on the wall clock the schedule then restarts from it. */
+        bool audio_clock;
+        int64_t late = cur_us > LATE_MIN_US ? cur_us : LATE_MIN_US;
+        if (!first && media_now(&audio_clock) > cur_pts + late) {
             if (++drop_run < MAX_DROP_RUN) {
                 dropped++;
-                due += cur_us;
                 continue;
             }
-            due = now;
+            if (!audio_clock) wall_base = esp_timer_get_time() - cur_pts;
         }
         drop_run = 0;
 
@@ -448,19 +812,23 @@ static void player_task(void *arg)
                 set_state(VIDEO_ERROR);
                 break;
             }
-            due += cur_us;
             continue;
         }
 
-        /* Hold the picture back until its time, then publish it */
-        now = esp_timer_get_time();
-        if (due > now) vTaskDelay(pdMS_TO_TICKS((due - now) / 1000));
+        if (first) {
+            /* Start the clocks: the sound, or the wall clock from this picture's time */
+            wait_audio_start();
+            wall_base = esp_timer_get_time() - cur_pts;
+            first = false;
+        }
+        if (!wait_until(cur_pts)) break;
         portENTER_CRITICAL(&lock);
         pending = dst;
         portEXIT_CRITICAL(&lock);
-        due += cur_us;
         shown_frames++;
     }
+    /* No more packets will come: the sound plays out what is queued, then ends */
+    if (has_audio && !ar->eof) av_audio_eof();
     ESP_LOGI(TAG, "stopped: %u frames shown, %u dropped", shown_frames, dropped);
     xSemaphoreGive(exited);
     vTaskDelete(NULL);
@@ -472,6 +840,7 @@ esp_err_t video_open(const char *path)
 {
     video_close();
     err_text[0] = 0;
+    note_text[0] = 0;
     if (!exited) exited = xSemaphoreCreateBinary();
     if (!decoder) {
         jpeg_decode_engine_cfg_t ec = {.timeout_ms = DECODE_TIMEOUT_MS};
@@ -491,6 +860,8 @@ esp_err_t video_open(const char *path)
 
     fmt = has_ext(path, "avi") ? FMT_AVI : has_ext(path, "mjpeg") || has_ext(path, "mjpg") ? FMT_MJPEG : FMT_MP4;
     frame_us = 1000000 / VIDEO_DEFAULT_FPS;
+    frame_no = 0;
+    cur_pts = 0;
     s_len = s_pos = 0;
     s_eof = false;
     esp_err_t err = ESP_OK;
@@ -516,6 +887,7 @@ esp_err_t video_open(const char *path)
         free_buffers();
         return err;
     }
+    audio_setup(path);                       /* failures only mean no sound */
 
     shown = pending = -1;
     stop_req = false;
@@ -537,7 +909,7 @@ void video_close(void)
         xSemaphoreTake(exited, portMAX_DELAY);   /* the task notices within one read/decode (< ~200 ms) */
         task = NULL;
     }
-    free_buffers();
+    free_buffers();                              /* also ends the sound track */
     portENTER_CRITICAL(&lock);
     shown = pending = -1;
     portEXIT_CRITICAL(&lock);
@@ -546,10 +918,17 @@ void video_close(void)
 
 void video_pause(bool pause)
 {
+    bool changed = false;
     portENTER_CRITICAL(&lock);
-    if (pause && state == VIDEO_PLAYING) state = VIDEO_PAUSED;
-    else if (!pause && state == VIDEO_PAUSED) state = VIDEO_PLAYING;
+    if (pause && state == VIDEO_PLAYING) {
+        state = VIDEO_PAUSED;
+        changed = true;
+    } else if (!pause && state == VIDEO_PAUSED) {
+        state = VIDEO_PLAYING;
+        changed = true;
+    }
     portEXIT_CRITICAL(&lock);
+    if (changed && has_audio) av_audio_pause(pause);   /* the sound (and so the clock) stops with the picture */
 }
 
 video_state_t video_state(void)

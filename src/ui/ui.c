@@ -13,6 +13,7 @@
 #include "haptics.h"
 #include "pins.h"
 #include "audio.h"
+#include "video.h"
 #include "ui_theme.h"
 
 static const char *TAG = "ui";
@@ -71,7 +72,8 @@ static void knob_read_cb(lv_indev_t *indev, lv_indev_data_t *data)
         /* A turn while the timer alert shows only dismisses it */
         idle_knob_activity();
         delta = 0;
-    } else if (delta && audio_state() == AUDIO_PLAYING) {
+    } else if (delta && (audio_state() == AUDIO_PLAYING || video_state() == VIDEO_PLAYING)) {
+        /* Music or a video playing: the knob is the volume (PLAN.md section 7) */
         idle_knob_activity();
         int volume = audio_volume();
         /* Clockwise is negative in the encoder's navigation mapping. */

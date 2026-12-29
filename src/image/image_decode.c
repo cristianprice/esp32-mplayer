@@ -26,6 +26,7 @@
  *
  * Both feed rows of RGB888 into a box-filter scaler that keeps only one output row of sums, so downscaling
  * needs no full-size intermediate image. */
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,12 +38,20 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #define BIG_ALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define BIG_FREE(p)  heap_caps_free(p)
+#define NOW_US()     esp_timer_get_time()
 #else   /* host test build */
 #define BIG_ALLOC(n) malloc(n)
 #define BIG_FREE(p)  free(p)
+#define NOW_US()     0
 #endif
+
+#define YIELD_US       100000               /* streamed PNG: let other tasks run this often (see png_row) */
 
 #define MAX_DIM        16384                /* longest side accepted, any format */
 #define MAX_PNG_PIXELS (8u * 1024 * 1024)   /* lodepng (interlaced PNG) hard cap; the free-PSRAM check is lower */
@@ -198,9 +207,24 @@ static image_err_t png_err(png_status_t e)
     return IMAGE_ERR_CORRUPT;
 }
 
-static void png_row_to_scaler(void *user, uint32_t y, const uint8_t *rgb)
+typedef struct {
+    scaler_t s;
+    int64_t yielded_at;     /* NOW_US() of the last yield */
+} png_job_t;
+
+/* Row callback: into the scaler. A 12-Mpixel PNG takes seconds, and the photo viewer decodes on the LVGL
+ * task: every YIELD_US it sleeps one tick, so lower-priority tasks and the idle task (watched by the task
+ * watchdog) still run meanwhile. */
+static void png_row(void *user, uint32_t y, const uint8_t *rgb)
 {
-    scaler_row(user, y, rgb);
+    png_job_t *job = user;
+    scaler_row(&job->s, y, rgb);
+#ifdef ESP_PLATFORM
+    if (NOW_US() - job->yielded_at > YIELD_US) {
+        vTaskDelay(1);
+        job->yielded_at = NOW_US();
+    }
+#endif
 }
 
 /* Decodes a non-interlaced PNG whose header png_stream_header() has just read from io */
@@ -208,14 +232,21 @@ static image_err_t decode_png_stream(const png_io_t *io, const png_header_t *h, 
                                      image_rgb565_t *out)
 {
     if (h->width > MAX_DIM || h->height > MAX_DIM) return IMAGE_ERR_TOO_BIG;
-    scaler_t s;
-    if (!scaler_init(&s, h->width, h->height, max_w, max_h)) return IMAGE_ERR_NO_MEMORY;
-    png_status_t e = png_stream_rows(io, h, png_row_to_scaler, &s);
+    png_job_t job = {.yielded_at = NOW_US()};
+    if (!scaler_init(&job.s, h->width, h->height, max_w, max_h)) return IMAGE_ERR_NO_MEMORY;
+    int64_t t0 = NOW_US();
+    png_status_t e = png_stream_rows(io, h, png_row, &job);
     if (e != PNG_OK) {
-        scaler_free(&s);
+        scaler_free(&job.s);
         return png_err(e);
     }
-    scaler_finish(&s, out);
+    scaler_finish(&job.s, out);
+#ifdef ESP_PLATFORM
+    ESP_LOGI("image", "PNG %" PRIu32 "x%" PRIu32 " (%u-bit, type %u) streamed in %d ms", h->width, h->height,
+             h->depth, h->color_type, (int)((NOW_US() - t0) / 1000));
+#else
+    (void)t0;
+#endif
     return IMAGE_OK;
 }
 

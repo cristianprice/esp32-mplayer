@@ -15,6 +15,8 @@ gen $V -t 2 -c:v mjpeg -movflags +faststart "$D/fast.mp4"        # index first
 gen $V -t 2 -c:v mjpeg "$D/clip.mov"                             # QuickTime: 'jpeg' sample entry
 gen $V $A -t 2 -c:v mjpeg -c:a aac "$D/aac.mp4"                  # with an AAC track
 gen $V $A -t 2 -c:v mjpeg -c:a pcm_s16le "$D/pcm.mov"            # with a PCM track
+gen $V $A -t 2 -c:v mjpeg -c:a pcm_s16be -ac 2 "$D/twos.mov"     # big-endian stereo PCM
+gen $V $A -t 2 -c:v mjpeg -c:a libmp3lame "$D/mp3.mp4"           # MP3 in MP4 (needs libmp3lame)
 gen $V -t 1 -c:v mpeg4 "$D/mpeg4.mp4"                            # rejection: MPEG-4 Part 2
 gen $V -t 1 -c:v libx264 "$D/h264.mp4" || echo "no libx264: H.264 rejection test skipped"
 gen $V -t 1 -c:v libx265 "$D/h265.mp4" 2>/dev/null || echo "no libx265: H.265 rejection test skipped"

@@ -302,6 +302,37 @@ static mp4_err_t parse_stbl(const mp4_io_t *io, uint64_t pos, uint64_t end, uint
     return r == -1 ? MP4_ERR_IO : r == -2 ? MP4_ERR_FORMAT : MP4_OK;
 }
 
+/* 'edts' > 'elst': version/flags(4) entry_count(4), then entries of segment_duration (movie timescale),
+ * media_time (track timescale; -1 = empty edit, i.e. a delay) and rate(4): 4+4 bytes (v0) or 8+8 (v1).
+ * Empty edits before the first real one add up to edit_delay; the first real one gives edit_start. Later
+ * edits (cuts, repeats) are ignored: the whole track plays from edit_start on. */
+static mp4_err_t parse_edts(const mp4_io_t *io, const box_t *edts, mp4_track_t *tr)
+{
+    uint64_t pos = edts->body;
+    box_t b;
+    int r;
+    while ((r = next_box(io, &pos, edts->end, &b)) == 1) {
+        if (!is_type(b.type, "elst")) continue;
+        uint8_t h[8], e[20];
+        if (read_body(io, &b, 0, h, 8)) return MP4_ERR_FORMAT;
+        uint32_t esize = h[0] == 1 ? 20 : 12, count = be32(h + 4);
+        if ((uint64_t)count * esize > b.end - b.body - 8) return MP4_ERR_FORMAT;
+        for (uint32_t i = 0; i < count && i < 8; i++) {
+            if (read_body(io, &b, 8 + (uint64_t)i * esize, e, esize)) return MP4_ERR_FORMAT;
+            uint64_t dur = esize == 20 ? be64(e) : be32(e);
+            int64_t media = esize == 20 ? (int64_t)be64(e + 8) : (int32_t)be32(e + 4);
+            if (media < 0) {
+                tr->edit_delay += dur;
+                continue;
+            }
+            tr->edit_start = media;
+            break;
+        }
+        break;
+    }
+    return r == -1 ? MP4_ERR_IO : MP4_OK;   /* a damaged edit list only loses the offset */
+}
+
 /* Walks a container box's children, calling parse_stbl for 'stbl' and recursing into 'mdia' and 'minf'. The
  * handler ('hdlr') comes before 'minf' in every file seen, but to be safe the 'stbl' range is remembered and
  * parsed once the whole 'mdia' is known. */
@@ -340,6 +371,9 @@ static mp4_err_t parse_trak(const mp4_io_t *io, const box_t *trak, mp4_track_t *
              * have a second, data handler ('alis'/'url ') inside 'minf'. */
             if (read_body(io, &b, 0, h, 12)) return MP4_ERR_FORMAT;
             *handler = be32(h + 8);
+        } else if (is_type(b.type, "edts") && depth == 0) {
+            mp4_err_t err = parse_edts(io, &b, tr);
+            if (err) return err;
         } else if ((is_type(b.type, "mdia") || is_type(b.type, "minf")) && depth < 2) {
             depth++;
             pos[depth] = b.body;
@@ -550,4 +584,57 @@ int mp4_iter_next(mp4_iter_t *it, mp4_sample_t *s)
     it->left_in_chunk--;
     it->sample++;
     return 1;
+}
+
+int mp4_iter_next_run(mp4_iter_t *it, mp4_sample_t *s, uint32_t max_bytes)
+{
+    const mp4_track_t *tr = it->tr;
+    uint32_t size = tr->sample_size;
+    if (!size) return mp4_iter_next(it, s);
+    if (it->sample >= tr->sample_count) return 0;
+    if (it->left_in_chunk == 0 && next_chunk(it)) return -1;
+
+    /* As many samples as fit, without leaving the chunk (the next chunk may be elsewhere in the file) */
+    uint32_t n = max_bytes / size;
+    if (n == 0) n = 1;
+    if (n > it->left_in_chunk) n = it->left_in_chunk;
+    if (n > tr->sample_count - it->sample) n = tr->sample_count - it->sample;
+    if (it->pos > it->io->size) return 0;
+    uint64_t avail = (it->io->size - it->pos) / size;   /* cut-off file: end with the last whole sample */
+    if (avail < n) n = (uint32_t)avail;
+    if (n == 0) return 0;
+
+    /* Sum the durations over the stts runs the samples span */
+    uint64_t dur = 0;
+    for (uint32_t k = n; k;) {
+        while (it->stts_left == 0 && it->stts_i < tr->stts.count) {
+            const uint8_t *p = win_get(it->io, &it->stts, it->stts_i++);
+            if (!p) return -1;
+            it->stts_left = be32(p);
+            it->stts_delta = be32(p + 4);
+        }
+        uint32_t take = it->stts_left == 0 || it->stts_left > k ? k : it->stts_left;
+        if (it->stts_left) it->stts_left -= take;
+        dur += (uint64_t)take * it->stts_delta;
+        k -= take;
+    }
+
+    s->index = it->sample;
+    s->offset = it->pos;
+    s->size = n * size;
+    s->dts = it->dts;
+    s->duration = (uint32_t)dur;
+    it->dts += dur;
+    it->pos += (uint64_t)n * size;
+    it->left_in_chunk -= n;
+    it->sample += n;
+    return 1;
+}
+
+int64_t mp4_time_us(const mp4_file_t *f, const mp4_track_t *tr, uint64_t dts)
+{
+    if (!tr->timescale) return 0;
+    int64_t t = ((int64_t)dts - tr->edit_start) * 1000000 / (int64_t)tr->timescale;
+    if (f->movie_timescale) t += (int64_t)(tr->edit_delay * 1000000 / f->movie_timescale);
+    return t;
 }

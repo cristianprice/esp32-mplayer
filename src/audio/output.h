@@ -36,3 +36,6 @@ void output_finish(void);
 void output_close(bool discard);
 /* True if the last write went to Bluetooth. */
 bool output_is_bluetooth(void);
+/* Estimated time from the end of the last output_write() to that audio being heard: the DAC's DMA ring, or
+ * bt.c's buffer plus the Bluetooth sink latency. For the video audio clock (av_audio.c). */
+uint32_t output_delay_us(void);

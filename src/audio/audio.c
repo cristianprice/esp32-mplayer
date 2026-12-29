@@ -27,6 +27,10 @@
  *
  * Alarm: audio_alarm() (used by the countdown timer) stops the music and plays a generated beep
  * pattern instead, until the next request (normally audio_stop()) or ALARM_MAX_S.
+ *
+ * Video sound: audio_play_video_sound() (called by av_audio_open()) makes the task run av_audio_run(), which
+ * decodes the packets the video player queues and plays them through the same output, until the video is
+ * closed or a new request (e.g. the alarm) interrupts it.
  */
 #include <math.h>
 #include <stdatomic.h>
@@ -54,6 +58,7 @@
 #include "freertos/task.h"
 #include "audio.h"
 #include "audio_art.h"
+#include "av_audio.h"
 #include "library.h"
 #include "output.h"
 #include "pcm.h"
@@ -87,6 +92,7 @@ typedef enum {
     REQ_PREVIOUS,   /* restart the track, or go to the previous one in its first seconds */
     REQ_ALARM,      /* stop the music and beep until the next request */
     REQ_STREAM,     /* play the internet radio stream at `path` (a URL); no queue */
+    REQ_VIDEO,      /* play the sound track of the open video (av_audio.c) until it ends or is closed */
 } request_type_t;
 
 typedef struct {
@@ -266,6 +272,14 @@ void audio_alarm(void)
     request_t request = {.type = REQ_ALARM};
     atomic_store(&paused, false);
     send(&request, true);
+}
+
+esp_err_t audio_play_video_sound(void)
+{
+    if (!requests) return ESP_ERR_INVALID_STATE;
+    request_t request = {.type = REQ_VIDEO};
+    send(&request, true);   /* replaces (and so interrupts) music, radio or a pending skip */
+    return ESP_OK;
 }
 
 void audio_pause(bool pause)
@@ -646,6 +660,13 @@ static void audio_task(void *arg)
             /* The music (if any) was interrupted by this request and is not resumed afterwards */
             set_state(AUDIO_IDLE);
             play_alarm();
+            continue;
+        }
+        if (request.type == REQ_VIDEO) {
+            /* The video's sound track: the music stops for good and the player screens show idle. The
+             * public state stays idle while it plays (the video screen owns the playback). */
+            set_state(AUDIO_IDLE);
+            av_audio_run(interrupted);
             continue;
         }
         unsigned id;

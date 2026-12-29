@@ -2,7 +2,9 @@
  *
  * Videos are looked for in VIDEO_DIRS (the vendor's sample card uses /mjpeg); any supported file elsewhere
  * can be opened from the Library. The player shows decoded frames through an lv_image whose source is
- * switched between two descriptors, one per decoder buffer, every time the engine has a new frame. */
+ * switched between two descriptors, one per decoder buffer, every time the engine has a new frame.
+ * The sound plays through the audio engine (video.h); while a video plays the knob is the volume (ui.c), and
+ * a note from the engine (e.g. "Playing without sound") is shown for a few seconds. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +23,7 @@
 #define CONTROLS_MS     1000    /* playing: on-screen controls start fading after this long without a touch */
 #define FADE_MS         250     /* duration of the fade-out */
 #define KEEP_AWAKE_MS   1000    /* playing: how often the idle timer is reset so the screen stays on */
+#define NOTE_MS         3000    /* how long a note such as "Playing without sound" stays */
 
 static const char *const VIDEO_DIRS[] = {"/sdcard/video", "/sdcard/mjpeg"};
 #define N_VIDEO_DIRS (sizeof(VIDEO_DIRS) / sizeof(VIDEO_DIRS[0]))
@@ -42,6 +45,7 @@ static uint32_t controls_since;             /* lv_tick time the controls were la
 static uint32_t last_wake;                  /* lv_tick time of the last idle_wake() */
 static video_state_t last_state;
 static bool open_failed;                    /* the file was refused: no play button, explanation shown */
+static uint32_t note_until;                 /* lv_tick time the engine's note (e.g. no sound) goes away; 0 = none */
 
 void ui_video_open(const char *path, screen_id_t back)
 {
@@ -93,6 +97,13 @@ static void start(void)
     if (audio_state() == AUDIO_PLAYING) audio_pause(true);
     lv_label_set_text(msg, "");
     open_failed = video_open(play_path) != ESP_OK;
+    note_until = 0;
+    if (!open_failed && video_note_text()) {
+        /* e.g. "Playing without sound: ..." - shown for NOTE_MS above the picture */
+        lv_label_set_text(msg, video_note_text());
+        note_until = lv_tick_get() + NOTE_MS;
+        if (!note_until) note_until = 1;   /* 0 means "no note" */
+    }
     if (open_failed) {
         /* e.g. an H.264 MP4: the engine explains why and how to convert; centred where the button was */
         const char *why = video_error_text();
@@ -152,6 +163,10 @@ static void frame_cb(lv_timer_t *t)
 
     video_state_t st = video_state();
     uint32_t now = lv_tick_get();
+    if (note_until && (int32_t)(now - note_until) >= 0) {
+        note_until = 0;
+        if (st == VIDEO_PLAYING || st == VIDEO_PAUSED) lv_label_set_text(msg, "");   /* errors stay */
+    }
     if (st != last_state) {
         last_state = st;
         lv_label_set_text(play_label, st == VIDEO_PLAYING ? LV_SYMBOL_PAUSE

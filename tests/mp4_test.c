@@ -3,8 +3,10 @@
  *
  * Checks: frame count, offset, size and duration of every sample against ffprobe; that every video sample is a
  * whole JPEG picture (FFD8 ... FFD9); same pictures whether the index is first or last; MOV and MP4 sample
- * entries; the AAC track description; rejection of H.264/H.265/MPEG-4; 64-bit chunk offsets and largesize
- * boxes (a > 4 GB sparse file rebuilt from a clip); truncated and damaged files. */
+ * entries; the AAC track description and its edit list (priming offset, mp4_time_us); PCM tracks walked in
+ * runs (mp4_iter_next_run) against the per-sample walk, little- and big-endian; MP3 in MP4; rejection of
+ * H.264/H.265/MPEG-4; 64-bit chunk offsets and largesize boxes (a > 4 GB sparse file rebuilt from a clip);
+ * truncated and damaged files. */
 #define _FILE_OFFSET_BITS 64
 #define _GNU_SOURCE   /* memmem */
 #include <assert.h>
@@ -173,6 +175,35 @@ static void aac_track(void)
     fclose(fp);
 }
 
+/* Walks a PCM track with mp4_iter_next_run() in runs of at most max bytes and checks the runs cover exactly the
+ * same bytes and time as the per-sample walk: contiguous inside a chunk, frame-aligned, no run over max. */
+static void pcm_runs(const mp4_file_t *f, const mp4_track_t *a, uint32_t max)
+{
+    mp4_iter_t one, run;
+    mp4_sample_t s, r;
+    assert(mp4_iter_init(&one, &f->io, a) == MP4_OK && mp4_iter_init(&run, &f->io, a) == MP4_OK);
+    uint32_t runs = 0, samples = 0;
+    int k;
+    while ((k = mp4_iter_next_run(&run, &r, max)) == 1) {
+        assert(r.size % a->sample_size == 0 && (r.size <= max || r.size == a->sample_size));
+        uint32_t n = r.size / a->sample_size;
+        uint64_t dur = 0;
+        for (uint32_t i = 0; i < n; i++) {
+            assert(mp4_iter_next(&one, &s) == 1);
+            if (i == 0) assert(s.offset == r.offset && s.dts == r.dts && s.index == r.index);
+            assert(s.offset == r.offset + (uint64_t)i * a->sample_size);
+            dur += s.duration;
+        }
+        assert(dur == r.duration);
+        samples += n;
+        runs++;
+    }
+    assert(k == 0 && mp4_iter_next(&one, &s) == 0);
+    assert(samples == a->sample_count && (max < 2 * a->sample_size || runs < samples / 10));
+    mp4_iter_free(&one);
+    mp4_iter_free(&run);
+}
+
 static void pcm_track(void)
 {
     mp4_file_t f;
@@ -182,6 +213,40 @@ static void pcm_track(void)
     assert(a->bits == 16 && a->channels == 1 && a->sample_rate == 44100 && !a->big_endian);
     walk(&f, a, false, &other);
     assert(other.n == a->sample_count && a->sample_size);   /* PCM: constant size, one entry per audio frame */
+    assert(a->sample_size == a->channels * a->bits / 8);    /* ... the size of one frame (what video.c expects) */
+    pcm_runs(&f, a, 4410);                                  /* 50 ms runs, as the player queues them */
+    pcm_runs(&f, a, 1);                                     /* degenerate: one sample per run */
+    /* 2 s of 44.1 kHz in the track timescale (44100) */
+    assert(a->timescale == 44100 && a->sample_count >= 88200 && a->sample_count < 88200 + 2048);
+    fclose(fp);
+
+    /* Big-endian PCM ('twos'), stereo */
+    fp = open_clip("twos.mov", &f, MP4_OK);
+    a = &f.audio;
+    assert(a->codec == MP4_CODEC_PCM && !strcmp(a->fourcc, "twos") && a->big_endian);
+    assert(a->bits == 16 && a->channels == 2 && a->sample_size == 4);
+    pcm_runs(&f, a, 8820);
+    fclose(fp);
+}
+
+/* MP3 in MP4 ('mp4a' with object type 0x6B) and the AAC track's edit list (encoder priming) */
+static void mp3_and_edits(void)
+{
+    mp4_file_t f;
+    FILE *fp = open_clip("mp3.mp4", &f, MP4_OK);
+    assert(f.audio.present && f.audio.codec == MP4_CODEC_MP3 && !strcmp(f.audio.codec_name, "MP3"));
+    walk(&f, &f.audio, false, &other);
+    assert(other.n > 50 && other.dur[0] == 1152);           /* one MPEG-1 layer III frame per sample */
+    fclose(fp);
+
+    fp = open_clip("aac.mp4", &f, MP4_OK);
+    /* ffmpeg: the first 1024 AAC samples are priming, skipped by the edit list; the video starts at 0 */
+    printf("aac.mp4 audio edit_start %lld, delay %llu; video edit_start %lld\n", (long long)f.audio.edit_start,
+           (unsigned long long)f.audio.edit_delay, (long long)f.video.edit_start);
+    assert(f.audio.edit_start == 1024 && f.audio.edit_delay == 0 && f.video.edit_start == 0);
+    assert(mp4_time_us(&f, &f.audio, 0) == -1024LL * 1000000 / 44100);
+    assert(mp4_time_us(&f, &f.audio, 1024) == 0);
+    assert(mp4_time_us(&f, &f.video, 1024) == 1000000 / 15);   /* frame 1 at 15 fps (timescale 15360) */
     fclose(fp);
 }
 
@@ -346,6 +411,7 @@ int main(int argc, char **argv)
 
     aac_track();
     pcm_track();
+    mp3_and_edits();
     rejected("h264.mp4", MP4_CODEC_H264, "H.264");
     rejected("h265.mp4", MP4_CODEC_H265, "H.265");
     rejected("mpeg4.mp4", MP4_CODEC_MPEG4, "MPEG-4 video");

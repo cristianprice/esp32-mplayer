@@ -17,8 +17,8 @@
  *
  * Video playback (src/video/video.c) accepts Motion-JPEG tracks only: 'jpeg' / 'mjpa' (QuickTime .mov) or
  * 'mp4v' whose decoder config says JPEG (what ffmpeg writes into .mp4). Other video codecs are recognised and
- * named (mp4_track_t.codec_name) so the UI can say why a file cannot play. The audio track is described but
- * not played yet (planned with the video soundtrack work).
+ * named (mp4_track_t.codec_name) so the UI can say why a file cannot play. The audio track (AAC, MP3, PCM) is
+ * played as the video's sound track (src/audio/av_audio.c), timed through the edit list (mp4_time_us()).
  */
 #include <stdbool.h>
 #include <stddef.h>
@@ -93,6 +93,12 @@ typedef struct {
     uint8_t dsi[MP4_MAX_DSI];/* decoder specific info (AAC AudioSpecificConfig) */
     uint8_t dsi_len;
 
+    /* edit list ('edts' > 'elst'): presentation starts at media time edit_start (track units) after an empty
+     * edit of edit_delay (movie timescale units). For AAC, ffmpeg writes edit_start = 1024 (encoder priming):
+     * those decoded samples come before time 0. Only the first non-empty edit is used. */
+    int64_t edit_start;
+    uint64_t edit_delay;
+
     mp4_table_t stts;        /* time-to-sample: (count, delta) runs */
     mp4_table_t stsc;        /* sample-to-chunk: (first_chunk, samples_per_chunk, desc_index) runs */
     mp4_table_t stsz;        /* per-sample sizes (absent when sample_size != 0) */
@@ -104,7 +110,7 @@ typedef struct {
     mp4_io_t io;
     uint32_t movie_timescale;
     mp4_track_t video;       /* first video track */
-    mp4_track_t audio;       /* first audio track (for the later soundtrack work; not played yet) */
+    mp4_track_t audio;       /* first audio track: the video's sound */
 } mp4_file_t;
 
 /* One sample as returned by mp4_iter_next(). */
@@ -156,6 +162,15 @@ mp4_err_t mp4_iter_init(mp4_iter_t *it, const mp4_io_t *io, const mp4_track_t *t
 /* Gives the next sample. Returns 1 with *s filled, 0 after the last sample, -1 on a read error or a table
  * that contradicts itself. */
 int mp4_iter_next(mp4_iter_t *it, mp4_sample_t *s);
+
+/* Like mp4_iter_next(), but for tracks with a constant sample size (PCM, one "sample" per audio frame) it
+ * returns a run of consecutive samples of the same chunk as one, at most max_bytes long (at least one
+ * sample): offset/dts of the first, size and duration of them all. Other tracks get one sample per call. */
+int mp4_iter_next_run(mp4_iter_t *it, mp4_sample_t *s, uint32_t max_bytes);
+
+/* Presentation time in microseconds of a decode time of the track, after its edit list (see edit_start).
+ * Negative for samples before the presentation start (AAC priming). */
+int64_t mp4_time_us(const mp4_file_t *f, const mp4_track_t *tr, uint64_t dts);
 
 /* Frees the table windows. Safe on a zeroed or already freed iterator. */
 void mp4_iter_free(mp4_iter_t *it);

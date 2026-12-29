@@ -5,14 +5,20 @@
  * Supported containers:
  *   - raw .mjpeg / .mjpg: JPEG pictures back to back (as produced by e.g.
  *     `ffmpeg -i in.mp4 -vf scale=360:360 -q:v 5 -f mjpeg out.mjpeg`); played at VIDEO_DEFAULT_FPS.
- *   - .avi with an MJPEG video stream; the frame rate comes from the AVI header. Audio streams are ignored.
+ *   - .avi with an MJPEG video stream (avi.c); the frame rate comes from the AVI header.
  *   - .mp4 / .mov / .m4v with a Motion-JPEG video track (mp4.c); every frame is shown for its own duration
- *     from the sample table. The index may be at the start or the end of the file. Files over 2 GB are refused\n *     (32-bit off_t in this C library). Audio is ignored for now.
+ *     from the sample table. The index may be at the start or the end of the file. Files over 2 GB are refused
+ *     (32-bit off_t in this C library).
  *     H.264/H.265 and other codecs are refused with a message (video_error_text()) telling how to convert:
  *     `ffmpeg -i in.mp4 -vf scale=360:-2 -c:v mjpeg -q:v 5 out.mp4`
  *
- * A background task reads and decodes frames into one of two RGB565 buffers and paces them to the frame
- * rate. The UI polls video_take_frame() from an LVGL timer and shows whatever frame is ready, so the engine
+ * Sound: the first audio stream plays in sync with the picture through the audio engine (DAC or Bluetooth,
+ * see av_audio.h): AVI with PCM, MP3 or AAC; MP4/MOV with AAC, MP3 or PCM ('sowt', 'twos', 'lpcm', 'raw ').
+ * The audio clock paces the pictures. A file without sound, or with a sound format that cannot be played,
+ * plays silently and video_note_text() says so. Starting a video with sound stops the music.
+ *
+ * A background task reads and decodes frames into one of two RGB565 buffers and paces them to the clock.
+ * The UI polls video_take_frame() from an LVGL timer and shows whatever frame is ready, so the engine
  * has no LVGL dependency. Pictures are not scaled: 360x360 (or smaller) frames give the best result.
  */
 #include <stdbool.h>
@@ -54,11 +60,15 @@ esp_err_t video_open(const char *path);
  * when there is nothing more specific than "cannot open". Valid until the next video_open(). */
 const char *video_error_text(void);
 
+/* A short note about the open video for the screen (plain ASCII, up to two lines), e.g. why it plays without
+ * sound, or NULL. Valid until the next video_open(). */
+const char *video_note_text(void);
+
 /* Stops playback, waits for the player task to exit and frees all buffers. Frames returned earlier by
  * video_take_frame() must no longer be displayed after this call. Safe to call when nothing is open. */
 void video_close(void);
 
-/* Pauses or resumes playback (no effect when ended or idle). */
+/* Pauses or resumes playback, picture and sound together (no effect when ended or idle). */
 void video_pause(bool pause);
 
 video_state_t video_state(void);

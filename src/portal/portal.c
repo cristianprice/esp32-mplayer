@@ -292,14 +292,24 @@ static esp_err_t ap_start(void)
     snprintf(portal_uri, sizeof(portal_uri), "http://%s/", ap_ip);
 
     /* DHCP: hand out our own address as the DNS server (so every lookup reaches dns_sock), plus the portal
-     * address as option 114 (RFC 8910), which recent Android and iOS use to open the page without probing. */
+     * address as option 114 (RFC 8910), which recent Android and iOS use to open the page without probing.
+     * The netif only comes up when the event task handles WIFI_EVENT_AP_START (which also starts the DHCP
+     * server), so wait for that first: otherwise that start could slip in between our stop and the options. */
+    for (int i = 0; i < 50 && !esp_netif_is_netif_up(ap_netif); i++) vTaskDelay(pdMS_TO_TICKS(20));
     esp_netif_dhcps_stop(ap_netif);
     esp_netif_dns_info_t dns = {.ip = {.type = ESP_IPADDR_TYPE_V4, .u_addr.ip4 = ip.ip}};
-    esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns);
     uint8_t offer_dns = 1;
-    esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer_dns, sizeof(offer_dns));
-    esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, portal_uri, strlen(portal_uri));
-    return esp_netif_dhcps_start(ap_netif);
+    e = esp_netif_set_dns_info(ap_netif, ESP_NETIF_DNS_MAIN, &dns);
+    if (e == ESP_OK)
+        e = esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_DOMAIN_NAME_SERVER, &offer_dns,
+                                   sizeof(offer_dns));
+    if (e == ESP_OK)
+        e = esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET, ESP_NETIF_CAPTIVEPORTAL_URI, portal_uri,
+                                   strlen(portal_uri));
+    /* Not fatal: phones still find the page through the probes, but lookups may go elsewhere */
+    if (e != ESP_OK) ESP_LOGW(TAG, "DHCP options: %s", esp_err_to_name(e));
+    e = esp_netif_dhcps_start(ap_netif);
+    return e == ESP_ERR_ESP_NETIF_DHCP_ALREADY_STARTED ? ESP_OK : e;
 }
 
 /* UDP port 53 on the AP address, with a receive timeout so the portal loop keeps turning */

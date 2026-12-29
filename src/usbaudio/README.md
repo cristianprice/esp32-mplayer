@@ -65,7 +65,8 @@ AudioControl interrupt IN endpoint: tells the PC when the volume was changed on 
 
 - **Starting a stream:** when the PC opens the stream (alt setting 0 to 1), the player stops the current
   track or radio station and opens the USB audio screen. The stopped track is not resumed later. A local
-  track started while the PC keeps its stream open plays normally. The next stream start takes over again.
+  track started while the PC keeps its stream open plays normally. The next stream start takes over again,
+  or tap play on the USB audio screen (shown while the PC streams; stop hands the player back).
 - **Ending a stream:** USB playback ends when the PC closes the stream, suspends, is unplugged, or sends
   nothing for 1 s.
 - **Knob:** while USB audio plays, the knob turns the volume and the device notifies the PC (UAC2
@@ -75,17 +76,19 @@ AudioControl interrupt IN endpoint: tells the PC when the volume was changed on 
 - **Media keys:** there is no HID media-key interface. Its main use would be volume keys, which would
   change the volume twice (the PC's slider is already the device volume). Play/pause/next would need a
   composite device and a second set of PC drivers to test.
+- **Reopening the screen:** after Back there is no menu entry for the USB audio screen; it opens again at the
+  next stream start. A home-menu entry would need `src/ui/ui_home.c`.
 - **On/Off:** Settings **USB: On/Off** is saved. Off disconnects from the bus right away and releases the
   light-sleep lock. The task, the PHY and the 32 KB ring stay allocated until reboot; TinyUSB has no clean
   re-init on this port.
 
 ## Cost
 
-- Flash: 33.5 KB (firmware 3208340 -> 3241890 bytes).
+- Flash: 33.5 KB (firmware 3208340 -> 3241894 bytes).
 - Internal RAM: 2.8 KB static (91216 -> 94024 bytes): TinyUSB device state, the DWC2 endpoint table and the
   audio endpoint buffers (DMA-capable), plus this module's small buffers. Present even when USB audio is off.
-- Once enabled: a 6 KB task stack (and its control block) and the 32 KB ring, all in PSRAM, plus an estimated
-  0.5 KB or less of internal heap for the interrupt handle, the PHY handle and the PM lock (not measured).
+- Once enabled: a 6 KB task stack and the 32 KB ring, both in PSRAM, plus an estimated 0.8 KB of internal heap
+  (task control block about 0.35 KB, which FreeRTOS keeps internal; interrupt, PHY handle, PM lock; not measured).
 - Power: while enabled, the UTMI PHY is on and an `ESP_PM_NO_LIGHT_SLEEP` lock is held. Light sleep would
   drop the device off the bus.
 
@@ -98,6 +101,12 @@ Setup:
 3. Turn the USB-C plug over (notch up) and connect it to the PC.
 4. The serial log is only available notch down. To watch logs while testing, use a second cable on another
    board, or use the on-screen status. The status should read "Connected, not playing".
+5. Unplug or turn down the headphones or speaker before the first connect: the PC may set its remembered
+   volume on the device as soon as it connects.
+6. If enumeration or streaming is unreliable, retry with Settings **Power: Performance**. CPU frequency
+   scaling (Auto/Saver) next to the USB controller has not been verified.
+7. Check the Settings screen: the Power and USB buttons share a row 252 px wide, which should clear the
+   brightness arc.
 
 ### Windows 10/11
 
@@ -121,19 +130,20 @@ Setup:
 ### Linux
 
 1. Run `lsusb`. It should show `303a:4010 ... ESP32 Media Player`.
-2. Run `cat /proc/asound/cards`. It should list the "ESP32 Media Player" card. Run `aplay -l` for its card number N.
+2. Run `cat /proc/asound/cards`. It should list the "ESP32 Media Player" card. Run `aplay -l` for its card
+   number N.
 3. Run `speaker-test -D plughw:N -c 2 -r 48000 -t sine`, then the same with `-r 44100`. Check for
    continuous, click-free sound.
-4. Run `amixer -c N` to see the volume and mute controls (named "PCM" or "Speaker"). Run `amixer -c N set PCM 50%`; the device arc
-   should move. Turn the knob, then run `amixer -c N get PCM` again; the value should have changed. Run
-   `alsamixer -c N` to watch it live.
+4. Run `amixer -c N scontrols` to find the volume control's name (probably "PCM" or "Speaker"; PCM below).
+   Run `amixer -c N set PCM 50%`; the device arc should move. Turn the knob, then run `amixer -c N get PCM`
+   again; the value should have changed. Run `alsamixer -c N` to watch it live.
 5. Run `pw-play` or `paplay` on a long file and select the device in pavucontrol or GNOME Settings > Sound.
    Repeat the 10-minute listening test.
-6. In `dmesg`, check for usb/snd-usb-audio errors. Check `cat /proc/asound/cardN/stream0`; it should show
-   "Momentary freq" near 48000 Hz, with no errors.
+6. In `dmesg`, check for usb/snd-usb-audio errors. `cat /proc/asound/cardN/stream0` should show the
+   playback interface as ADAPTIVE, S16_LE, 2 channels, rates 44100 and 48000.
 
 ### Memory
 
 Serial console (notch down), `mem` command: compare boots with **USB: Off** and with USB left on (it starts
-at boot; the PC side is then unplugged, which is fine). Internal free should differ by under 1 KB and PSRAM
+at boot; the PC side is then unplugged, which is fine). Internal free should differ by about 1 KB and PSRAM
 free by about 38 KB.

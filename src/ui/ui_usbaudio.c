@@ -3,9 +3,10 @@
  *
  * The screen shows the volume as an arc around the rim (the PC's volume slider and the knob both move it),
  * "Muted" when the PC mutes, the sample rate, where the sound goes (DAC or Bluetooth) and the connection
- * state. Playback runs in the audio task, so leaving the screen does not stop the sound.
- * Everything here runs in the LVGL task (timers); the USB and audio state is only read through their
- * thread-safe getters, never changed from here. */
+ * state, plus a play/stop button while the PC streams. Playback runs in the audio task, so leaving the
+ * screen does not stop the sound.
+ * Everything here runs in the LVGL task (timers and events); the USB and audio state is read through their
+ * thread-safe getters and changed only through the audio engine's requests (audio_play_usb, audio_stop). */
 #include <string.h>
 #include "ui_screens.h"
 #include "ui_nav.h"
@@ -17,8 +18,15 @@
 #define REFRESH_MS 200   /* screen update and watcher period */
 
 static lv_obj_t *usb_scr;   /* to ignore stale delete events after reopening */
-static lv_obj_t *volume_arc, *volume_label, *info_label, *status_label;
+static lv_obj_t *volume_arc, *volume_label, *info_label, *status_label, *toggle, *toggle_label;
 static lv_timer_t *refresh_timer;
+
+/* True while the audio engine is busy with the USB stream (loading, playing or paused) */
+static bool usb_playing(void)
+{
+    audio_state_t as = audio_state();
+    return audio_is_usb() && (as == AUDIO_PLAYING || as == AUDIO_LOADING || as == AUDIO_PAUSED);
+}
 
 /* Brings the arc and the labels up to date */
 static void refresh_cb(lv_timer_t *t)
@@ -29,7 +37,7 @@ static void refresh_cb(lv_timer_t *t)
     else lv_label_set_text_fmt(volume_label, "%d%%", volume);
 
     usb_audio_status_t st = usb_audio_status();
-    bool playing = st == USB_AUDIO_STREAMING && audio_is_usb() && audio_state() == AUDIO_PLAYING;
+    audio_state_t as = audio_state();
     unsigned rate = usb_audio_rate();
     lv_label_set_text_fmt(info_label, "%u.%u kHz  " LV_SYMBOL_RIGHT "  %s", rate / 1000, rate % 1000 / 100,
                           output_is_bluetooth() ? LV_SYMBOL_BLUETOOTH " Bluetooth" : "Speaker");
@@ -38,9 +46,28 @@ static void refresh_cb(lv_timer_t *t)
     case USB_AUDIO_OFF:       text = "Off - turn it on in Settings"; break;
     case USB_AUDIO_WAITING:   text = "Waiting for a PC..."; break;
     case USB_AUDIO_CONNECTED: text = "Connected, not playing"; break;
-    default:                  text = playing ? "Playing from PC" : audio_is_usb() ? "Starting..." : "Not playing: another track is on"; break;
+    default:
+        /* The PC streams; the player may still have been stopped here (alarm, headphone button, a local track) */
+        if (!usb_playing()) text = "PC is streaming - tap play";
+        else if (as == AUDIO_PLAYING) text = "Playing from PC";
+        else if (as == AUDIO_PAUSED) text = "Paused";
+        else text = "Starting...";
+        break;
     }
     if (strcmp(lv_label_get_text(status_label), text)) lv_label_set_text(status_label, text);
+
+    /* Play/stop only makes sense while the PC streams */
+    lv_obj_set_hidden(toggle, st != USB_AUDIO_STREAMING);
+    const char *symbol = usb_playing() ? LV_SYMBOL_STOP : LV_SYMBOL_PLAY;
+    if (strcmp(lv_label_get_text(toggle_label), symbol)) lv_label_set_text(toggle_label, symbol);
+}
+
+/* Play/stop button: stop hands the player back (silence until the PC starts a new stream or play is tapped);
+ * play takes the PC's open stream again, replacing whatever plays. */
+static void toggle_cb(lv_event_t *e)
+{
+    if (usb_playing()) audio_stop();
+    else if (usb_audio_status() == USB_AUDIO_STREAMING) audio_play_usb();
 }
 
 static void deleted_cb(lv_event_t *e)
@@ -98,12 +125,22 @@ lv_obj_t *ui_usbaudio_create(void)
     info_label = lv_label_create(scr);
     lv_obj_set_style_text_color(info_label, THEME_TEXT, 0);
     lv_label_set_text(info_label, "");
-    lv_obj_align(info_label, LV_ALIGN_CENTER, 0, 16);
+    lv_obj_align(info_label, LV_ALIGN_CENTER, 0, 6);
 
     status_label = lv_label_create(scr);
     lv_obj_set_style_text_color(status_label, THEME_DIM, 0);
     lv_label_set_text(status_label, "");
-    lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 46);
+    lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 34);
+
+    /* Play/stop: 52 px so it clears the back button below (top edge 110 px under the centre) */
+    toggle = lv_button_create(scr);
+    lv_obj_set_size(toggle, 52, 52);
+    lv_obj_set_style_radius(toggle, LV_RADIUS_CIRCLE, 0);
+    theme_button(toggle);
+    toggle_label = lv_label_create(toggle);
+    lv_obj_center(toggle_label);
+    lv_obj_add_event_cb(toggle, toggle_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_align(toggle, LV_ALIGN_CENTER, 0, 76);
 
     ui_nav_add_back_button(scr);
     refresh_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);

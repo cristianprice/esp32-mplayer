@@ -32,7 +32,9 @@ esp_err_t usb_audio_init(void);
 /* Settings switch: saves the choice; on starts the USB device (first time: allocates its task and FIFO),
  * off disconnects from the PC. Call from the UI task. */
 esp_err_t usb_audio_set_enabled(bool on);
+/* True while the Settings switch is on (the device is offered to the PC). */
 bool usb_audio_enabled(void);
+/* Connection state, for the UI. Any task. */
 usb_audio_status_t usb_audio_status(void);
 /* Sample rate the PC selected, Hz. */
 unsigned usb_audio_rate(void);

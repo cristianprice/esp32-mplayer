@@ -1,7 +1,11 @@
-/* SD card mount. See sdcard.h. Modelled on the vendor demo's sd_card.c. */
+/* SD card mount. See sdcard.h. Modelled on the vendor demo's sd_card.c.
+ *
+ * Memory: the card's bounce buffer (BOUNCE_BYTES) lives in PSRAM and is allocated once at mount, see
+ * sdcard_init(). Without it the SDMMC layer allocates an internal DMA buffer for every unaligned transfer. */
 #include <dirent.h>
 #include <stdio.h>
 #include "driver/sdmmc_host.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
@@ -10,6 +14,11 @@
 #include "report.h"
 
 static const char *TAG = "sdcard";
+
+/* Bounce buffer for transfers the SDMMC DMA cannot do in place (FatFs sector buffers, FILE buffers and the
+ * caller's buffers are often not cache-line aligned). 16 blocks = the host's unaligned chunk size
+ * (unaligned_multi_block_rw_max_chunk_size), so large unaligned reads/writes still go 8 KB at a time. */
+#define BOUNCE_BYTES (16 * 512)
 
 /* FatFs's lock table is what stops FTP (or anything else) from deleting/overwriting a file the player is
  * reading. It must track at least max_files (8, below) plus open folders. sdkconfig.defaults sets it, but an
@@ -31,6 +40,17 @@ esp_err_t sdcard_init(void)
     slot.width = 4;
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;   /* the board has no external pull-ups on the data lines */
 
+    /* Why a persistent bounce buffer: without host.dma_aligned_buffer, sdmmc_cmd.c mallocs a MALLOC_CAP_DMA
+     * buffer (8 KB, halving down to 512 B) for every unaligned transfer. That comes from internal RAM, which
+     * with radio + Bluetooth (+ FTP) is nearly used up or fragmented (worse after Bluetooth off/on), and then
+     * reads/writes fail with "allocate_dma_buf: not enough mem". The S31's SDMMC DMA can reach PSRAM
+     * (SOC_SDMMC_PSRAM_DMA_CAPABLE), so one cache-aligned PSRAM buffer, kept for the life of the mount,
+     * removes those allocations and costs no internal RAM. Owned by us: the SDMMC driver never frees it
+     * (SDMMC_HOST_FLAG_ALLOC_ALIGNED_BUF is not set). If it cannot be allocated the driver's old per-transfer
+     * path is used. */
+    host.dma_aligned_buffer = heap_caps_malloc(BOUNCE_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA | MALLOC_CAP_CACHE_ALIGNED);
+    if (!host.dma_aligned_buffer) ESP_LOGW(TAG, "no PSRAM bounce buffer: unaligned transfers use internal RAM");
+
     esp_vfs_fat_sdmmc_mount_config_t mc = {
         .format_if_mount_failed = false,   /* never erase a user's card automatically */
         .max_files = 8,                    /* 3 FTP transfers + audio + video/photo + radio.json, with room to spare */
@@ -39,6 +59,7 @@ esp_err_t sdcard_init(void)
     sdmmc_card_t *card = NULL;
     esp_err_t e = esp_vfs_fat_sdmmc_mount("/sdcard", &host, &slot, &mc, &card);
     if (e != ESP_OK) {
+        heap_caps_free(host.dma_aligned_buffer);   /* the mount failed: nobody else refers to it */
         report_set(REPORT_SDCARD, "FAILED %s (no card / unformatted / bad pins)", esp_err_to_name(e));
         return e;
     }

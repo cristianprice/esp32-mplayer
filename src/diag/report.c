@@ -33,9 +33,14 @@ void report_print_all(void)
 
 void report_memory(const char *label)
 {
-    ESP_LOGI(TAG, "memory (%s): internal free %u B, min %u B, largest %u B; PSRAM free %u KB", label,
+    /* "DMA" is internal DMA-capable RAM (what drivers' bounce/descriptor buffers need); it is part of the
+     * internal figure, so the two cannot be added up. */
+    ESP_LOGI(TAG, "memory (%s): internal free %u B, min %u B, largest %u B; DMA free %u B, largest %u B; "
+             "PSRAM free %u KB", label,
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA),
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }

@@ -3,6 +3,7 @@ set(srcs
     main.c
     bus/i2c_bus.c           # shared I2C bus (touch + haptics)
     diag/report.c           # hardware bring-up report
+    diag/console.c          # serial debug console (DIAG_CONSOLE)
     display/display.c       # backlight + ST77916 LCD
     touch/touch.c           # CST816 touch
     haptics/haptics.c       # DRV2605L vibration driver
@@ -47,4 +48,5 @@ set(srcs
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer video radio bt
                        REQUIRES esp_timer esp_pm esp_http_client esp-tls mbedtls esp_driver_jpeg nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif bt
+                                esp_driver_usb_serial_jtag
                                 esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

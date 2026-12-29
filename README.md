@@ -31,7 +31,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   Settings), each a cartoon outline icon in its own colour inside a matching ring; the highlighted entry gets a
   thicker ring and a glow instead of a fill. Icon sources are `assets/icons/*.svg` (colours in `icons.tsv`);
   `tools/gen_icons.py` renders them into `src/ui/icons/` (46 px RGB565A8 C arrays in flash).
-- **Settings**: brightness arc, power mode, screen-off timeout, free/total space of the SD card.
+- **Settings**: brightness arc, power mode, USB audio on/off, screen-off timeout, free/total space of the SD card.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
 - **Power modes** (Settings, tap to cycle, saved): CPU speed scales with load and the chip light-sleeps when idle.
   - Auto: 80-320 MHz, light sleep allowed.
@@ -90,11 +90,26 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   Bluetooth; **Forget** also drops the remembered device. The status bar shows a Bluetooth icon while
   connected; tapping it opens the Bluetooth screen. While on, the Bluetooth stack holds about 54 KB of internal RAM;
   turn it off when not needed.
+- **USB audio** (USB sound card for a PC, USB Audio Class 2.0, no driver needed): with **USB: On** in Settings
+  and the USB-C cable plugged in **notch up**, the PC sees a speaker called "ESP32 Media Player" (16-bit stereo,
+  44.1 or 48 kHz). When the PC starts playing, the device stops what it was playing (the track is not resumed
+  afterwards) and opens the USB audio screen: volume arc, mute, sample rate, where the sound goes (speaker/DAC
+  or the Bluetooth headphones) and connection state. The PC's volume slider and mute set the device volume;
+  turning the knob while it plays changes the volume and the PC's slider should follow (a UAC2 interrupt
+  message, which Linux's driver handles; not yet tried on real hosts; a host that ignores it keeps its slider
+  where it was, and the device side works either way). The PC's and the device's clocks drift apart slowly;
+  a 170 ms PSRAM buffer with a gentle rate correction (at most 0.2 %, inaudible) absorbs it without clicks.
+  Media keys (play/pause/next on the PC) are not provided. Off by default: while on, the USB PHY stays
+  powered and light sleep is blocked; **USB: Off** disconnects from the PC at once (the USB task and its
+  buffer stay allocated until the next reboot). Flashing and the serial console use the other cable
+  orientation (notch down) and are not affected. Cost: about 33 KB flash and 2.8 KB static internal RAM
+  (TinyUSB state and endpoint buffers, also while off) plus, once enabled, a 6 KB task stack and the 32 KB
+  buffer, both in PSRAM. Details and PC test steps: [src/usbaudio/README.md](src/usbaudio/README.md).
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-Video soundtrack, cover art from FLAC/M4A/OGG tags, spectrum visualiser, USB audio.
+Video soundtrack, cover art from FLAC/M4A/OGG tags, spectrum visualiser.
 
 ## Build and flash
 
@@ -116,9 +131,10 @@ Host tests for the platform-independent audio code:
 ```
 cc -Isrc/audio tests/id3_cover_test.c src/audio/id3_cover.c && ./a.out
 cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
+cc -Wall -Wextra -Werror -Isrc/usbaudio tests/uac_core_test.c src/usbaudio/uac_core.c -lm && ./a.out   # USB audio drift FIFO
 ```
 
 ## Source layout
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
-`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `radio`, `clock`, `bt`, `ui`, `diag`.
+`settings`, `power`, `status`, `net`, `ftp`, `library`, `audio`, `radio`, `clock`, `bt`, `usbaudio`, `ui`, `diag`.

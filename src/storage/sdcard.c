@@ -25,7 +25,7 @@ esp_err_t sdcard_init(void)
 
     esp_vfs_fat_sdmmc_mount_config_t mc = {
         .format_if_mount_failed = false,   /* never erase a user's card automatically */
-        .max_files = 4,
+        .max_files = 8,                    /* 3 FTP transfers + audio + video/photo + radio.json, with room to spare */
         .allocation_unit_size = 16 * 1024,
     };
     sdmmc_card_t *card = NULL;

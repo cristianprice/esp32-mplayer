@@ -22,6 +22,7 @@
 #include "driver/jpeg_decode.h"
 #include "video.h"
 #include "power.h"
+#include "file_busy.h"
 
 #define TAG "video"
 
@@ -50,6 +51,7 @@ static int pending = -1;
 /* ---- owned by the player task while it runs ---- */
 static jpeg_decoder_handle_t decoder;   /* hardware engine: created once and kept */
 static FILE *fp;
+static int busy_token = -1;                /* storage_mark_open() token: FTP must not delete the open clip */
 static container_t fmt;
 static uint32_t frame_us;               /* frame period in microseconds */
 
@@ -102,6 +104,8 @@ static void free_buffers(void)
 {
     if (fp) fclose(fp);
     fp = NULL;
+    storage_mark_close(busy_token);
+    busy_token = -1;
     free(in_buf);
     free(sbuf);
     free(out_buf[0]);
@@ -388,6 +392,7 @@ esp_err_t video_open(const char *path)
         ESP_LOGE(TAG, "cannot open %s", path);
         return ESP_ERR_NOT_FOUND;
     }
+    busy_token = storage_mark_open(path);   /* -1 (table full) is harmless: FatFs's FS_LOCK still protects it */
     setvbuf(fp, NULL, _IOFBF, 16 * 1024);    /* fewer, larger SD transfers for the small header reads */
 
     fmt = has_ext(path, "avi") ? FMT_AVI : FMT_MJPEG;

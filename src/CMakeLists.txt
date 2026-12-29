@@ -7,6 +7,7 @@ set(srcs
     touch/touch.c           # CST816 touch
     haptics/haptics.c       # DRV2605L vibration driver
     storage/sdcard.c        # TF card, 4-bit SDMMC
+    storage/file_busy.c     # registry of files open for playback (FTP refuses to touch them)
     input/knob.c            # rotary knob
     ui/ui.c                 # LVGL start-up and input devices
     ui/ui_nav.c             # screen navigation

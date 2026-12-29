@@ -26,6 +26,9 @@ set(srcs
     ui/ui_photos.c          # photo frame screen
     video/video.c           # MJPEG/AVI/MP4 playback (hardware JPEG decoder)
     video/mp4.c             # MP4/MOV demuxer (sample tables)
+    video/avi.c             # AVI header + stream chunk walker
+    audio/av_audio.c        # video sound track: packet ring, decoding, audio clock
+    audio/avsync.c          # A/V clock maths, AAC config/ADTS, PCM byte order
     ui/ui_video.c           # video list + player screens
     ui/ui_clock.c           # clock screen
     timer/countdown.c       # countdown timer engine
@@ -51,5 +54,5 @@ list(APPEND srcs ${icon_srcs})
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer video radio bt
                        REQUIRES esp_timer esp_pm esp_http_client esp-tls mbedtls esp_driver_jpeg nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif bt
-                                esp_driver_usb_serial_jtag
+                                esp_driver_usb_serial_jtag esp_ringbuf
                                 esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

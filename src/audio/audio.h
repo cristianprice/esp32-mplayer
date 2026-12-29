@@ -33,6 +33,8 @@ void audio_next(void);
 void audio_previous(void);
 /* Stops the music and beeps (timer alarm) until audio_stop() or another request, at most 60 s. */
 void audio_alarm(void);
+/* Stops music/radio and plays the sound track of the open video instead (for av_audio.c, see av_audio.h). */
+esp_err_t audio_play_video_sound(void);
 /* Pauses (true) or resumes (false) the current track; the amplifier is muted while paused. */
 void audio_pause(bool pause);
 audio_state_t audio_state(void);

@@ -20,6 +20,10 @@
 #define DMA_FRAMES     240          /* ... of this many stereo frames each (~33 ms of buffering at 44.1 kHz) */
 #define BT_WAIT_MS     20           /* one wait for room in the Bluetooth buffer */
 #define BT_STALL_MS    500          /* buffer not draining for this long: the sink stopped taking audio */
+/* Estimated delay between PCM leaving bt.c's buffer and the headphones playing it (SBC encoding, A2DP packet
+ * queue, the sink's own jitter buffer); typical sinks are 150-250 ms. Used by output_delay_us() for the video
+ * audio clock, so lips stay in sync on Bluetooth. */
+#define BT_SINK_LATENCY_MS 180
 
 typedef enum { ROUTE_NONE, ROUTE_DAC, ROUTE_BT } route_t;
 
@@ -215,4 +219,18 @@ void output_close(bool discard)
 bool output_is_bluetooth(void)
 {
     return atomic_load(&on_bt);
+}
+
+uint32_t output_delay_us(void)
+{
+    if (route == ROUTE_BT) {
+        /* bt.c's queue (bytes of 44.1 kHz 16-bit stereo) plus what the A2DP stack and the sink buffer */
+        uint64_t frames = bt_audio_queued() / 4;
+        return (uint32_t)(frames * 1000000 / BT_SAMPLE_RATE) + BT_SINK_LATENCY_MS * 1000;
+    }
+    if (route == ROUTE_DAC && rate) {
+        /* A blocking I2S write returns once its data fits, so right after one the DMA ring is about full */
+        return (uint32_t)((uint64_t)DMA_COUNT * DMA_FRAMES * 1000000 / rate);
+    }
+    return 0;
 }

@@ -11,7 +11,7 @@ typedef struct {
     uint16_t screen_timeout_s;   /* inactivity time before the screen dims/turns off, seconds; 0 = never */
     uint32_t timer_s;            /* last countdown duration set on the timer screen, seconds */
     uint8_t power_mode;          /* power_mode_t (see power.h): 0 Auto, 1 Saver, 2 Performance */
-    uint8_t bt_mode;             /* bt_mode_t (see bt.h): 0 off (default), 1 speaker */
+    uint8_t bt_mode;             /* bt_mode_t (see bt.h): 0 off (default), 1 on (headphones/speakers) */
 } settings_t;
 
 /* Initialises NVS (erasing it if its format is outdated) and loads the saved values over the defaults. */

@@ -1,19 +1,35 @@
-/* Bluetooth speaker (A2DP sink + AVRCP). See bt.h.
+/* Bluetooth A2DP source + AVRCP: plays to headphones and speakers. See bt.h.
  *
  * Threads involved:
- *  - "bt_ctl" (this module): starts/stops the stack on mode changes and pushes knob volume changes to the
- *    phone. Starting and stopping block for a few hundred ms, so they never run on the UI task.
- *  - Bluedroid's BTC task: runs all the callbacks below (GAP, A2DP, AVRCP) and the decoded-audio callback.
- *    They only record state, fill the PCM buffer and post requests; nothing in them waits.
- *  - The audio task (audio.c): drains the PCM buffer into I2S once audio_play_bt() was requested.
+ *  - "bt_ctl" (this module): starts/stops the stack on mode changes, starts the A2DP stream once a sink is
+ *    connected, connects to the sink picked in the UI, reconnects to the remembered one, pushes knob volume
+ *    changes to the sink and logs the diagnostics. Anything that may take a while runs here, never in the UI.
+ *  - Bluedroid's BTC task: runs the GAP, A2DP and AVRCP callbacks below. They only record state and react
+ *    with non-blocking calls; nothing in them waits.
+ *  - Bluedroid's A2DP source task: calls source_data_cb() every few ms for the PCM to encode. It must never
+ *    block: it takes what the buffer holds and pads with silence.
+ *  - The audio task (audio/output.c): fills the buffer with bt_audio_write().
  *
- * Pairing uses Secure Simple Pairing with "no input, no output" capability ("just works"), so a phone pairs
- * without a PIN prompt on the device (it has no keyboard to confirm one). Older phones that only know legacy
- * pairing get the fixed PIN 0000. Bonding keys are kept by Bluedroid in NVS; the last connected phone's
- * address is saved too and reconnected when Bluetooth is switched on. */
+ * Pairing uses Secure Simple Pairing with "no input, no output" capability ("just works"): headphones have no
+ * display either, so neither side asks for a confirmation. Devices that only know legacy pairing get the PIN
+ * 0000, which nearly all headphones and speakers use. Bluedroid keeps the link keys in NVS; the address and
+ * name of the last connected sink are saved under our own keys.
+ *
+ * Locking: the shared state is atomics, except the peer/scan details (info_lock, held only for copies) and
+ * the PCM buffer. Only one writer and one reader may use a StreamBuffer, and a flush (stop, skip) must not
+ * race the reader, so the writer side takes pcm_lock while the reader only tries it and plays silence if it
+ * is busy, keeping the source task from ever blocking.
+ *
+ * Memory: the 48 KB PCM buffer lives in PSRAM, as do most Bluedroid allocations
+ * (CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST). The controller still takes about 55 KB of internal RAM while
+ * the stack runs (see the "memory (...)" log lines); stopping Bluetooth returns it.
+ *
+ * S31 quirk: the controller needs CONFIG_BT_CTRL_SLEEP_ENABLE (sdkconfig.defaults); without it the
+ * controller's sleep-retention setup asserts at init. */
 #include <stdatomic.h>
 #include <string.h>
 #include "esp_a2dp_api.h"
+#include "esp_a2dp_legacy_api.h"
 #include "esp_avrc_api.h"
 #include "esp_bt.h"
 #include "esp_bt_device.h"
@@ -22,6 +38,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -30,16 +47,34 @@
 #include "nvs.h"
 #include "audio.h"
 #include "bt.h"
+#include "output.h"
 #include "power.h"
+#include "report.h"
 #include "settings.h"
 #include "status.h"
 
-#define SINK_BYTES      (64 * 1024)   /* decoded PCM buffer, PSRAM: ~370 ms of 44.1 kHz stereo */
-#define VOLUME_POLL_MS  300           /* how often the control task checks for knob volume changes */
-#define CTL_STACK       4096
-#define NVS_NS          "bt"
-#define NVS_PEER        "peer"        /* blob: address of the last connected phone */
-#define AVRC_VOLUME_MAX 127           /* AVRCP absolute volume range is 0..127 */
+/* Diagnostics: state changes and a counter line every DIAG_PERIOD_MS while connected. Set to 0 to silence. */
+#ifndef BT_DIAG
+#define BT_DIAG 1
+#endif
+
+#define PCM_BYTES          (48 * 1024)  /* 44.1 kHz stereo PCM queue, PSRAM: ~280 ms */
+#define CTL_PERIOD_MS      100          /* control task tick */
+#define CTL_STACK          4096
+#define CONNECT_TIMEOUT_MS 20000        /* give up on a connect that reports nothing */
+#define MEDIA_DELAY_MS     300          /* after connecting, before starting the audio stream */
+#define MEDIA_RETRY_MS     1000         /* between attempts to start the stream */
+#define MEDIA_TIMEOUT_MS   3000         /* no answer to a stream request */
+#define DIAG_PERIOD_MS     5000
+#define NVS_NS             "bt"
+#define NVS_OLD_PEER       "peer"       /* speaker mode's last phone; deleted, it must not be paged */
+#define NVS_SINK           "sink"       /* blob: address of the last connected sink */
+#define NVS_SINK_NAME      "sink_name"  /* its name, for the UI */
+#define AVRC_VOLUME_MAX    127          /* AVRCP absolute volume range is 0..127 */
+
+/* Reconnect attempts to the remembered sink: delay before attempt n (the last value repeats). Paging takes
+ * radio time from Wi-Fi, so the attempts thin out when the sink stays away. */
+static const int reconnect_delay_ms[] = {1000, 5000, 10000, 10000, 30000, 60000};
 
 static const char *TAG = "bt";
 
@@ -48,23 +83,30 @@ static atomic_int mode;               /* bt_mode_t requested (and saved) */
 static atomic_int state;              /* bt_state_t */
 static bool stack_up;                 /* controller + Bluedroid + profiles running; control task only */
 
-/* Decoded audio from the phone. Created on first start and kept (64 KB of PSRAM) so a stop/start cycle
- * never frees it while the audio task might still be reading. */
-static StreamBufferHandle_t sink_buf;
-static atomic_uint sink_rate = 44100;
-static atomic_uint sink_channels = 2;
-static atomic_bool sink_started;      /* A2DP audio state is "started" */
-static atomic_uint dropped;           /* packets dropped because the buffer was full (nobody playing) */
-static atomic_uint received;          /* PCM bytes decoded since the last audio start (diagnostics) */
+/* PCM queue: audio task -> A2DP source task. Created on first start and kept (PSRAM), so a stop/start cycle
+ * never frees it while the audio task might still be writing. pcm_lock only keeps a flush from resetting the
+ * buffer in the middle of a read; the reader only tries it and plays silence if it is taken. */
+static StreamBufferHandle_t pcm_buf;
+static SemaphoreHandle_t pcm_lock;
+static atomic_bool hold;              /* paused: the sink gets silence, the queue is left alone */
 
-/* Connection and track info, written from BTC callbacks and read by the UI */
+/* Diagnostic counters, cleared by each report */
+static atomic_uint frames_sent;       /* frames of real audio handed to the encoder */
+static atomic_uint frames_silent;     /* frames of padding (nothing queued, or held) */
+static atomic_uint underruns;         /* reads that came up short while the player was playing */
+static atomic_uint reads;             /* calls of the data callback */
+
+/* Connection info, written from BTC callbacks and the control task, read by the UI (under info_lock) */
 static SemaphoreHandle_t info_lock;
-static esp_bd_addr_t peer_bda;
+static esp_bd_addr_t peer_bda;        /* connected sink, or the one being connected */
 static bool peer_connected;
 static char peer_name[64];
-static char track_title[128];
-static char track_artist[96];
-static atomic_bool remote_playing;
+static esp_a2d_conn_hdl_t conn_hdl;
+static esp_bd_addr_t saved_bda;       /* remembered sink */
+static bool have_saved;
+static char saved_name[64];
+static esp_bd_addr_t pending_bda;     /* sink picked in the UI, connected by the control task */
+static bool have_pending;
 
 /* Scan results, written from the GAP callback and read by the UI (under info_lock) */
 static bt_found_t found[BT_MAX_FOUND];
@@ -72,13 +114,35 @@ static int found_n;
 static atomic_bool scanning;
 static atomic_bool connect_failed;
 
-/* AVRCP state, only touched from BTC callbacks and the control task (single words, no lock needed) */
-static atomic_bool avrc_connected;    /* the phone's AVRCP target (remote control of the phone) is up */
+/* Connection control */
+static atomic_bool reconnecting;      /* the current connect is our own attempt to reach the remembered sink */
+static atomic_bool auto_reconnect;    /* reconnecting is allowed (off after the user disconnected) */
+static atomic_bool link_event;        /* connect/disconnect happened: the control task resets its backoff */
+static atomic_llong connecting_since; /* esp_timer time the current connect started */
+static int64_t next_reconnect;        /* control task only */
+static int reconnect_attempts;        /* control task only */
+
+/* Starting the audio stream: after connecting, ask whether the sink is ready, then start it */
+typedef enum { MEDIA_IDLE, MEDIA_CHECKING, MEDIA_READY, MEDIA_STARTING, MEDIA_STARTED } media_step_t;
+static atomic_int media_step;         /* media_step_t */
+static atomic_llong media_not_before; /* esp_timer time before which no stream request is sent */
+static int64_t media_deadline;        /* control task only */
+
+/* AVRCP */
 static atomic_uint tl;                /* transaction label counter; AVRCP uses 4 bits */
-static atomic_bool volume_registered; /* the phone asked to be told about volume changes */
-static atomic_int volume_reported = -1;   /* last level (percent) the phone knows about */
+static atomic_bool avrc_ct_up;        /* our controller is connected to the sink's target */
+static atomic_bool abs_volume;        /* the sink takes absolute volume */
+static atomic_int volume_sent = -1;   /* last level (percent) the sink knows about */
 
 /* ---------------------------------------------------------------- helpers */
+
+static const char *state_names[] = {"off", "starting", "waiting", "connecting", "connected", "streaming", "failed"};
+
+static void set_state(bt_state_t s)
+{
+    bt_state_t old = atomic_exchange(&state, s);
+    if (BT_DIAG && old != s) ESP_LOGI(TAG, "state: %s -> %s", state_names[old], state_names[s]);
+}
 
 static uint8_t next_tl(void)
 {
@@ -95,60 +159,72 @@ static int avrc_to_percent(uint8_t v)
     return (v * 100 + AVRC_VOLUME_MAX / 2) / AVRC_VOLUME_MAX;
 }
 
-/* Copies an AVRCP attribute (not NUL terminated) into a C string, cutting it to fit */
-static void copy_attr(char *dst, size_t n, const uint8_t *text, int len)
+static int64_t now_us(void)
 {
-    if (len < 0) len = 0;
-    if ((size_t)len >= n) len = n - 1;
-    memcpy(dst, text, len);
-    dst[len] = '\0';
+    return esp_timer_get_time();
 }
 
-static void clear_track_info(void)
+static void bda_str(const uint8_t *bda, char out[18])
 {
-    xSemaphoreTake(info_lock, portMAX_DELAY);
-    track_title[0] = track_artist[0] = '\0';
-    xSemaphoreGive(info_lock);
-    atomic_store(&remote_playing, false);
+    snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", bda[0], bda[1], bda[2], bda[3], bda[4], bda[5]);
 }
 
-/* Remembers the phone so it can be reconnected next time Bluetooth is switched on */
-static void save_peer(const esp_bd_addr_t bda)
+/* ---------------------------------------------------------------- remembered sink (NVS) */
+
+static void save_sink(const esp_bd_addr_t bda, const char *name)
 {
     nvs_handle_t h;
     if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, NVS_PEER, bda, sizeof(esp_bd_addr_t));
+    nvs_set_blob(h, NVS_SINK, bda, sizeof(esp_bd_addr_t));
+    nvs_set_str(h, NVS_SINK_NAME, name);
     nvs_commit(h);
     nvs_close(h);
 }
 
-static bool load_peer(esp_bd_addr_t bda)
+/* Loads the remembered sink into saved_bda/saved_name, and drops the old speaker-mode phone address */
+static void load_sink(void)
 {
     nvs_handle_t h;
-    size_t len = sizeof(esp_bd_addr_t);
-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
-    bool ok = nvs_get_blob(h, NVS_PEER, bda, &len) == ESP_OK && len == sizeof(esp_bd_addr_t);
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_erase_key(h, NVS_OLD_PEER) == ESP_OK) nvs_commit(h);
+    size_t len = sizeof(esp_bd_addr_t), name_len = sizeof(saved_name);
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    have_saved = nvs_get_blob(h, NVS_SINK, saved_bda, &len) == ESP_OK && len == sizeof(esp_bd_addr_t);
+    if (!have_saved || nvs_get_str(h, NVS_SINK_NAME, saved_name, &name_len) != ESP_OK) saved_name[0] = '\0';
+    xSemaphoreGive(info_lock);
     nvs_close(h);
-    return ok;
 }
 
-/* Discoverable and connectable while waiting for a phone. Once one is connected the device hides and refuses
- * further connections (one phone at a time); a disconnect makes it visible again. */
-static void set_visible(bool visible)
+static void erase_sink(void)
 {
-    esp_err_t err = visible ? esp_bt_gap_set_scan_mode(ESP_BT_CONNECTABLE, ESP_BT_GENERAL_DISCOVERABLE)
-                            : esp_bt_gap_set_scan_mode(ESP_BT_NON_CONNECTABLE, ESP_BT_NON_DISCOVERABLE);
+    nvs_handle_t h;
+    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_erase_key(h, NVS_SINK);
+    nvs_erase_key(h, NVS_SINK_NAME);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+/* Connectable (no longer discoverable: we do the searching) while no sink is connected, so remembered
+ * headphones can reconnect by themselves when they are switched on. Closed while one is connected. */
+static void set_connectable(bool connectable)
+{
+    esp_err_t err = esp_bt_gap_set_scan_mode(connectable ? ESP_BT_CONNECTABLE : ESP_BT_NON_CONNECTABLE,
+                                             ESP_BT_NON_DISCOVERABLE);
     if (err != ESP_OK) ESP_LOGW(TAG, "set scan mode: %s", esp_err_to_name(err));
-    else ESP_LOGI(TAG, "%s", visible ? "discoverable" : "hidden");
 }
 
-/* ---------------------------------------------------------------- GAP: pairing, names */
+/* ---------------------------------------------------------------- GAP: discovery, pairing, names */
 
-/* Phones and computers can stream to a speaker; headphones, speakers, watches etc. are left out of the list */
-static bool is_audio_source(uint32_t cod)
+/* Headphones, speakers, car kits and the like: Audio/Video major class, or the Rendering service bit (some
+ * speakers use other classes). Phones and computers also set the Audio service bit, so that one alone is
+ * not enough. */
+static bool is_audio_sink(uint32_t cod)
 {
+    if (!esp_bt_gap_is_valid_cod(cod)) return false;
     uint32_t major = esp_bt_gap_get_cod_major_dev(cod);
-    return major == ESP_BT_COD_MAJOR_DEV_PHONE || major == ESP_BT_COD_MAJOR_DEV_COMPUTER;
+    if (major == ESP_BT_COD_MAJOR_DEV_PHONE || major == ESP_BT_COD_MAJOR_DEV_COMPUTER) return false;
+    return major == ESP_BT_COD_MAJOR_DEV_AV || (esp_bt_gap_get_cod_srvc(cod) & ESP_BT_COD_SRVC_RENDERING);
 }
 
 /* One inquiry result. Bluedroid reports each device during the inquiry (class, RSSI, often the name in the
@@ -192,15 +268,18 @@ static void discovery_result(const struct disc_res_param *res)
         }
     }
 
-    ESP_LOGD(TAG, "inquiry result %02x:%02x:%02x:%02x:%02x:%02x class 0x%06lx rssi %d name \"%s\"", res->bda[0],
-             res->bda[1], res->bda[2], res->bda[3], res->bda[4], res->bda[5], (unsigned long)cod, rssi, name);
+    char addr[18];
+    bda_str(res->bda, addr);
+    ESP_LOGD(TAG, "inquiry result %s class 0x%06lx rssi %d name \"%s\"", addr, (unsigned long)cod, rssi, name);
     xSemaphoreTake(info_lock, portMAX_DELAY);
     int i = 0;
     while (i < found_n && memcmp(found[i].bda, res->bda, sizeof(esp_bd_addr_t))) i++;
-    if (i == found_n) {
-        /* New device: only phones/computers, and only if there is room */
-        if (!have_cod || !is_audio_source(cod) || found_n == BT_MAX_FOUND) {
+    bool is_new = i == found_n;
+    if (is_new) {
+        /* New device: only audio sinks, and only if there is room */
+        if (!have_cod || !is_audio_sink(cod) || found_n == BT_MAX_FOUND) {
             xSemaphoreGive(info_lock);
+            if (have_cod) ESP_LOGI(TAG, "skipped %s class 0x%06lx \"%s\" (not an audio sink)", addr, (unsigned long)cod, name);
             return;
         }
         memset(&found[i], 0, sizeof(found[i]));
@@ -210,7 +289,8 @@ static void discovery_result(const struct disc_res_param *res)
     if (name[0]) strlcpy(found[i].name, name, sizeof(found[i].name));
     if (rssi) found[i].rssi = rssi;
     xSemaphoreGive(info_lock);
-    if (name[0]) ESP_LOGI(TAG, "found %s (%d dBm)", name, rssi);
+    if (is_new || name[0])
+        ESP_LOGI(TAG, "found sink %s \"%s\" class 0x%06lx, %d dBm", addr, name, (unsigned long)cod, rssi);
 }
 
 static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
@@ -222,7 +302,7 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
     case ESP_BT_GAP_DISC_STATE_CHANGED_EVT:
         /* "Stopped" comes after the inquiry and the name lookups that follow it */
         atomic_store(&scanning, param->disc_st_chg.state == ESP_BT_GAP_DISCOVERY_STARTED);
-        ESP_LOGI(TAG, "scan %s", atomic_load(&scanning) ? "started" : "finished");
+        ESP_LOGI(TAG, "scan %s (%d sinks)", atomic_load(&scanning) ? "started" : "finished", found_n);
         break;
     case ESP_BT_GAP_AUTH_CMPL_EVT:
         if (param->auth_cmpl.stat == ESP_BT_STATUS_SUCCESS) ESP_LOGI(TAG, "paired with %s", param->auth_cmpl.device_name);
@@ -232,12 +312,26 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
         /* Numeric comparison: the device has no way to show/confirm the number, accept it */
         esp_bt_gap_ssp_confirm_reply(param->cfm_req.bda, true);
         break;
+    case ESP_BT_GAP_KEY_NOTIF_EVT:
+        ESP_LOGI(TAG, "passkey shown on the other side: %06lu", (unsigned long)param->key_notif.passkey);
+        break;
+    case ESP_BT_GAP_PIN_REQ_EVT: {
+        /* Legacy pairing asked for a PIN despite the fixed one: answer 0000 (or sixteen zeros if required) */
+        esp_bt_pin_code_t pin;
+        memset(pin, '0', sizeof(pin));
+        esp_bt_gap_pin_reply(param->pin_req.bda, true, param->pin_req.min_16_digit ? 16 : 4, pin);
+        ESP_LOGI(TAG, "legacy pairing: answered PIN %s", param->pin_req.min_16_digit ? "0000000000000000" : "0000");
+        break;
+    }
     case ESP_BT_GAP_READ_REMOTE_NAME_EVT:
         if (param->read_rmt_name.stat == ESP_BT_STATUS_SUCCESS) {
             xSemaphoreTake(info_lock, portMAX_DELAY);
             strlcpy(peer_name, (const char *)param->read_rmt_name.rmt_name, sizeof(peer_name));
+            bool is_saved = have_saved && !memcmp(saved_bda, param->read_rmt_name.bda, sizeof(esp_bd_addr_t));
+            if (is_saved) strlcpy(saved_name, peer_name, sizeof(saved_name));
             xSemaphoreGive(info_lock);
-            ESP_LOGI(TAG, "peer name: %s", peer_name);
+            if (is_saved) save_sink(param->read_rmt_name.bda, (const char *)param->read_rmt_name.rmt_name);
+            ESP_LOGI(TAG, "sink name: %s", param->read_rmt_name.rmt_name);
         }
         break;
     default:
@@ -245,29 +339,26 @@ static void gap_cb(esp_bt_gap_cb_event_t event, esp_bt_gap_cb_param_t *param)
     }
 }
 
-/* ---------------------------------------------------------------- A2DP sink */
+/* ---------------------------------------------------------------- A2DP source */
 
-/* Decoded PCM from Bluedroid's SBC decoder, 16-bit interleaved. Whole packets only: a partial write would
- * leave half a frame in the buffer and swap the channels (or worse) from then on. */
-static void sink_data_cb(const uint8_t *data, uint32_t len)
+/* PCM for the SBC encoder, 44.1 kHz 16-bit stereo, called from the A2DP source task. Never blocks: takes
+ * what is queued (whole frames) and pads the rest with silence. buf NULL or len < 0 means "flush". */
+static int32_t source_data_cb(uint8_t *buf, int32_t len)
 {
-    atomic_fetch_add(&received, len);
-    if (xStreamBufferSpacesAvailable(sink_buf) >= len) xStreamBufferSend(sink_buf, data, len, 0);
-    else atomic_fetch_add(&dropped, 1);
-}
-
-/* Sample rate and channel count from the negotiated SBC configuration */
-static void sink_configured(const esp_a2d_mcc_t *mcc)
-{
-    if (mcc->type != ESP_A2D_MCT_SBC) return;
-    unsigned rate = 16000;
-    uint8_t sf = mcc->cie.sbc_info.samp_freq;
-    if (sf & ESP_A2D_SBC_CIE_SF_32K) rate = 32000;
-    else if (sf & ESP_A2D_SBC_CIE_SF_44K) rate = 44100;
-    else if (sf & ESP_A2D_SBC_CIE_SF_48K) rate = 48000;
-    atomic_store(&sink_rate, rate);
-    atomic_store(&sink_channels, (mcc->cie.sbc_info.ch_mode & ESP_A2D_SBC_CIE_CH_MODE_MONO) ? 1 : 2);
-    ESP_LOGI(TAG, "audio format: %u Hz, %u channel(s)", rate, (unsigned)atomic_load(&sink_channels));
+    if (!buf || len < 0) return 0;
+    atomic_fetch_add(&reads, 1);
+    size_t want = (size_t)len & ~3u, got = 0;
+    bool held = atomic_load(&hold);
+    if (!held && pcm_buf && xSemaphoreTake(pcm_lock, 0) == pdTRUE) {
+        size_t have = xStreamBufferBytesAvailable(pcm_buf) & ~3u;
+        if (have) got = xStreamBufferReceive(pcm_buf, buf, have < want ? have : want, 0);
+        xSemaphoreGive(pcm_lock);
+    }
+    if (got < (size_t)len) memset(buf + got, 0, len - got);
+    atomic_fetch_add(&frames_sent, got / 4);
+    atomic_fetch_add(&frames_silent, (len - got) / 4);
+    if (got < want && !held && audio_state() == AUDIO_PLAYING) atomic_fetch_add(&underruns, 1);
+    return len;
 }
 
 static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
@@ -275,154 +366,219 @@ static void a2d_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
     switch (event) {
     case ESP_A2D_CONNECTION_STATE_EVT: {
         esp_a2d_connection_state_t cs = param->conn_stat.state;
-        if (cs == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+        char addr[18];
+        bda_str(param->conn_stat.remote_bda, addr);
+        if (cs == ESP_A2D_CONNECTION_STATE_CONNECTING) {
+            /* Incoming: remembered headphones reconnecting by themselves */
+            if (atomic_load(&state) == BT_STATE_WAITING) {
+                xSemaphoreTake(info_lock, portMAX_DELAY);
+                memcpy(peer_bda, param->conn_stat.remote_bda, sizeof(peer_bda));
+                xSemaphoreGive(info_lock);
+                atomic_store(&connecting_since, now_us());
+                set_state(BT_STATE_CONNECTING);
+            }
+            ESP_LOGI(TAG, "connecting %s", addr);
+        } else if (cs == ESP_A2D_CONNECTION_STATE_CONNECTED) {
+            bool unwanted = atomic_load(&reconnecting) && !atomic_load(&auto_reconnect);
             xSemaphoreTake(info_lock, portMAX_DELAY);
             memcpy(peer_bda, param->conn_stat.remote_bda, sizeof(peer_bda));
             peer_connected = true;
-            peer_name[0] = '\0';
+            conn_hdl = param->conn_stat.conn_hdl;
+            /* Keep the name from the scan or the saved one until the sink tells its own */
+            const char *known = "";
+            if (have_saved && !memcmp(saved_bda, peer_bda, sizeof(peer_bda))) known = saved_name;
+            for (int i = 0; i < found_n; i++)
+                if (!memcmp(found[i].bda, peer_bda, sizeof(peer_bda)) && found[i].name[0]) known = found[i].name;
+            if (known != peer_name) strlcpy(peer_name, known, sizeof(peer_name));
+            memcpy(saved_bda, peer_bda, sizeof(saved_bda));
+            have_saved = true;
+            strlcpy(saved_name, peer_name, sizeof(saved_name));
             xSemaphoreGive(info_lock);
-            save_peer(param->conn_stat.remote_bda);
+            save_sink(param->conn_stat.remote_bda, saved_name);
             esp_bt_gap_read_remote_name(param->conn_stat.remote_bda);
-            set_visible(false);
+            set_connectable(false);
             atomic_store(&connect_failed, false);
-            atomic_store(&state, BT_STATE_CONNECTED);
+            atomic_store(&reconnecting, false);
+            atomic_store(&auto_reconnect, true);   /* this sink is reconnected if the link drops */
+            atomic_store(&link_event, true);
+            atomic_store(&media_step, MEDIA_IDLE);
+            atomic_store(&media_not_before, now_us() + MEDIA_DELAY_MS * 1000LL);
+            set_state(BT_STATE_CONNECTED);
             status_set_bluetooth(true);
-            ESP_LOGI(TAG, "phone connected");
+            ESP_LOGI(TAG, "connected to %s (%s), audio MTU %u", addr, saved_name, param->conn_stat.audio_mtu);
+            /* The user pressed Disconnect while this reconnect attempt was under way */
+            if (unwanted) esp_a2d_source_disconnect(param->conn_stat.remote_bda);
         } else if (cs == ESP_A2D_CONNECTION_STATE_DISCONNECTED) {
+            bool was_connected;
             xSemaphoreTake(info_lock, portMAX_DELAY);
+            was_connected = peer_connected;
             peer_connected = false;
             peer_name[0] = '\0';
             xSemaphoreGive(info_lock);
-            atomic_store(&sink_started, false);
-            clear_track_info();
+            atomic_store(&media_step, MEDIA_IDLE);
+            atomic_store(&avrc_ct_up, false);
+            atomic_store(&abs_volume, false);
             status_set_bluetooth(false);
-            /* A disconnect while connecting means bt_connect() failed (phone out of range, pairing refused) */
-            if (atomic_load(&state) == BT_STATE_CONNECTING) atomic_store(&connect_failed, true);
-            /* Back to waiting for a phone, unless the stack is being shut down */
-            if (atomic_load(&mode) == BT_MODE_SPEAKER && atomic_load(&state) != BT_STATE_STARTING) {
-                set_visible(true);
-                atomic_store(&state, BT_STATE_WAITING);
+            /* A disconnect while connecting means the connect failed (sink off or out of range, pairing refused);
+             * only reported for connects the user asked for */
+            if (atomic_load(&state) == BT_STATE_CONNECTING && !atomic_load(&reconnecting))
+                atomic_store(&connect_failed, true);
+            atomic_store(&reconnecting, false);
+            atomic_store(&link_event, true);
+            /* Back to waiting, unless the stack is being shut down. After the user pressed Disconnect the sink
+             * may not come back by itself either: stay closed until a connect is picked or Bluetooth restarts. */
+            if (atomic_load(&mode) == BT_MODE_ON && atomic_load(&state) != BT_STATE_STARTING) {
+                set_connectable(atomic_load(&auto_reconnect));
+                set_state(BT_STATE_WAITING);
             }
-            ESP_LOGI(TAG, "phone disconnected");
+            ESP_LOGI(TAG, "%s %s (%s)", was_connected ? "disconnected from" : "could not connect to", addr,
+                     param->conn_stat.disc_rsn == ESP_A2D_DISC_RSN_ABNORMAL ? "link lost" : "normal");
         }
         break;
     }
     case ESP_A2D_AUDIO_STATE_EVT:
         if (param->audio_stat.state == ESP_A2D_AUDIO_STATE_STARTED) {
-            /* The phone pressed play: take over the DAC (stops local music, like plugging in a source) */
-            atomic_store(&sink_started, true);
-            atomic_store(&state, BT_STATE_STREAMING);
-            audio_play_bt();
+            atomic_store(&media_step, MEDIA_STARTED);
+            atomic_store(&underruns, 0);
+            set_state(BT_STATE_STREAMING);
+            ESP_LOGI(TAG, "audio stream started");
         } else {
-            /* Suspended: the audio task drains what is left and goes idle on its own */
-            atomic_store(&sink_started, false);
-            if (atomic_load(&state) == BT_STATE_STREAMING) atomic_store(&state, BT_STATE_CONNECTED);
+            /* Suspended (by the sink, or before a disconnect): the control task starts it again */
+            atomic_store(&media_step, MEDIA_IDLE);
+            atomic_store(&media_not_before, now_us() + MEDIA_RETRY_MS * 1000LL);
+            if (atomic_load(&state) == BT_STATE_STREAMING) set_state(BT_STATE_CONNECTED);
+            ESP_LOGI(TAG, "audio stream suspended");
         }
-        ESP_LOGI(TAG, "audio %s (received %u bytes, dropped %u packets)",
-                 atomic_load(&sink_started) ? "started" : "suspended", atomic_exchange(&received, 0),
-                 atomic_exchange(&dropped, 0));
         break;
+    case ESP_A2D_MEDIA_CTRL_ACK_EVT: {
+        bool ok = param->media_ctrl_stat.status == ESP_A2D_MEDIA_CTRL_ACK_SUCCESS;
+        if (param->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY) {
+            atomic_store(&media_step, ok ? MEDIA_READY : MEDIA_IDLE);
+        } else if (param->media_ctrl_stat.cmd == ESP_A2D_MEDIA_CTRL_START && !ok) {
+            atomic_store(&media_step, MEDIA_IDLE);   /* success is confirmed by the audio state event */
+        }
+        if (!ok) atomic_store(&media_not_before, now_us() + MEDIA_RETRY_MS * 1000LL);
+        if (BT_DIAG) ESP_LOGI(TAG, "stream request %d: %s", param->media_ctrl_stat.cmd, ok ? "ok" : "refused");
+        break;
+    }
     case ESP_A2D_AUDIO_CFG_EVT:
-        sink_configured(&param->audio_cfg.mcc);
+        if (param->audio_cfg.mcc.type == ESP_A2D_MCT_SBC) {
+            const esp_a2d_cie_sbc_t *s = &param->audio_cfg.mcc.cie.sbc_info;
+            ESP_LOGI(TAG, "SBC config: freq 0x%x, mode 0x%x, blocks 0x%x, subbands 0x%x, bitpool %u..%u", s->samp_freq,
+                     s->ch_mode, s->block_len, s->num_subbands, s->min_bitpool, s->max_bitpool);
+        }
         break;
+    case ESP_A2D_REPORT_SNK_DELAY_VALUE_EVT:
+        ESP_LOGI(TAG, "sink reports a delay of %u.%u ms", param->a2d_report_delay_value_stat.delay_value / 10,
+                 param->a2d_report_delay_value_stat.delay_value % 10);
+        break;
+#ifdef CONFIG_BT_A2DP_AUDIO_STATS
+    case ESP_A2D_AUDIO_STATS_EVT:
+        if (param->audio_stats.status == ESP_OK)
+            ESP_LOGI(TAG, "diag: A2DP packets queued %lu, dropped %lu (max burst %lu, glitches %lu)",
+                     (unsigned long)param->audio_stats.stats.handled_pkts, (unsigned long)param->audio_stats.stats.lost_pkts,
+                     (unsigned long)param->audio_stats.stats.lost_pkts_burst_max,
+                     (unsigned long)param->audio_stats.stats.glitch_count);
+        break;
+#endif
     default:
         break;
     }
 }
 
-/* ---------------------------------------------------------------- AVRCP controller: the phone as target */
+/* ---------------------------------------------------------------- AVRCP controller: volume on the sink */
 
-/* Asks the phone for the current track's title and artist */
-static void request_metadata(void)
-{
-    esp_avrc_ct_send_metadata_cmd(next_tl(), ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST);
-}
-
-/* Registers for one notification; AVRCP notifications are one-shot and must be renewed after each change */
-static void register_notification(uint8_t event_id)
-{
-    esp_avrc_ct_send_register_notification_cmd(next_tl(), event_id, 0);
-}
-
+/* Our controller talks to the sink's target: it sends the knob level as absolute volume, and registers for
+ * the sink's volume changes (its own +/- buttons), which then set the knob level */
 static void avrc_ct_cb(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t *param)
 {
     switch (event) {
     case ESP_AVRC_CT_CONNECTION_STATE_EVT:
-        atomic_store(&avrc_connected, param->conn_stat.connected);
+        atomic_store(&avrc_ct_up, param->conn_stat.connected);
+        atomic_store(&abs_volume, false);
+        atomic_store(&volume_sent, -1);
         if (param->conn_stat.connected) esp_avrc_ct_send_get_rn_capabilities_cmd(next_tl());
-        else clear_track_info();
+        if (BT_DIAG) ESP_LOGI(TAG, "AVRCP controller %s", param->conn_stat.connected ? "connected" : "disconnected");
+        break;
+    case ESP_AVRC_CT_REMOTE_FEATURES_EVT:
+        if (BT_DIAG) ESP_LOGI(TAG, "AVRCP sink features 0x%lx, target flags 0x%x", (unsigned long)param->rmt_feats.feat_mask,
+                              param->rmt_feats.tg_feat_flag);
         break;
     case ESP_AVRC_CT_GET_RN_CAPABILITIES_RSP_EVT: {
-        /* Subscribe to what the phone supports: track changes (for the title) and play/pause state */
         esp_avrc_rn_evt_cap_mask_t caps = param->get_rn_caps_rsp.evt_set;
-        if (esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_TEST, &caps, ESP_AVRC_RN_TRACK_CHANGE))
-            register_notification(ESP_AVRC_RN_TRACK_CHANGE);
-        if (esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_TEST, &caps, ESP_AVRC_RN_PLAY_STATUS_CHANGE))
-            register_notification(ESP_AVRC_RN_PLAY_STATUS_CHANGE);
-        request_metadata();
+        bool vol = esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_TEST, &caps, ESP_AVRC_RN_VOLUME_CHANGE);
+        atomic_store(&abs_volume, vol);
+        if (vol) esp_avrc_ct_send_register_notification_cmd(next_tl(), ESP_AVRC_RN_VOLUME_CHANGE, 0);
+        ESP_LOGI(TAG, "sink %s absolute volume (notification caps 0x%x)", vol ? "supports" : "has no", caps.bits);
         break;
     }
-    case ESP_AVRC_CT_METADATA_RSP_EVT:
-        xSemaphoreTake(info_lock, portMAX_DELAY);
-        if (param->meta_rsp.attr_id == ESP_AVRC_MD_ATTR_TITLE)
-            copy_attr(track_title, sizeof(track_title), param->meta_rsp.attr_text, param->meta_rsp.attr_length);
-        else if (param->meta_rsp.attr_id == ESP_AVRC_MD_ATTR_ARTIST)
-            copy_attr(track_artist, sizeof(track_artist), param->meta_rsp.attr_text, param->meta_rsp.attr_length);
-        xSemaphoreGive(info_lock);
-        break;
     case ESP_AVRC_CT_CHANGE_NOTIFY_EVT:
-        if (param->change_ntf.event_id == ESP_AVRC_RN_TRACK_CHANGE) {
-            request_metadata();
-            register_notification(ESP_AVRC_RN_TRACK_CHANGE);
-        } else if (param->change_ntf.event_id == ESP_AVRC_RN_PLAY_STATUS_CHANGE) {
-            atomic_store(&remote_playing, param->change_ntf.event_parameter.playback == ESP_AVRC_PLAYBACK_PLAYING);
-            register_notification(ESP_AVRC_RN_PLAY_STATUS_CHANGE);
+        if (param->change_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+            int pct = avrc_to_percent(param->change_ntf.event_parameter.volume);
+            atomic_store(&volume_sent, pct);   /* the sink already has this level */
+            audio_set_volume(pct);
+            ESP_LOGI(TAG, "volume changed on the sink: %d%%", pct);
+            esp_avrc_ct_send_register_notification_cmd(next_tl(), ESP_AVRC_RN_VOLUME_CHANGE, 0);
         }
+        break;
+    case ESP_AVRC_CT_SET_ABSOLUTE_VOLUME_RSP_EVT:
+        ESP_LOGD(TAG, "sink volume set to %d%%", avrc_to_percent(param->set_volume_rsp.volume));
         break;
     default:
         break;
     }
 }
 
-/* ---------------------------------------------------------------- AVRCP target: absolute volume */
+/* Called periodically by the control task: sends knob volume changes to the sink */
+static void sync_volume(void)
+{
+    if (!atomic_load(&abs_volume) || !atomic_load(&avrc_ct_up)) return;
+    int pct = audio_volume();
+    if (pct == atomic_load(&volume_sent)) return;
+    atomic_store(&volume_sent, pct);
+    esp_avrc_ct_send_set_absolute_volume_cmd(next_tl(), percent_to_avrc(pct));
+}
 
-/* The phone controls our volume (its slider sets the level here instead of scaling the audio) and, after
- * registering, is told when the knob changes it */
+/* ---------------------------------------------------------------- AVRCP target: the sink's buttons */
+
+/* A button on the headphones. Play and pause both toggle: many headphones have a single button and send
+ * whichever they think fits, and they cannot know our state (no play-status notifications, see above). */
+static void sink_button(uint8_t key)
+{
+    audio_state_t st = audio_state();
+    switch (key) {
+    case ESP_AVRC_PT_CMD_PLAY:
+    case ESP_AVRC_PT_CMD_PAUSE:
+        if (st == AUDIO_PAUSED) audio_pause(false);
+        else if (st == AUDIO_PLAYING || st == AUDIO_LOADING) audio_pause(true);
+        break;
+    case ESP_AVRC_PT_CMD_STOP:
+        audio_stop();
+        break;
+    case ESP_AVRC_PT_CMD_FORWARD:
+        audio_next();
+        break;
+    case ESP_AVRC_PT_CMD_BACKWARD:
+        audio_previous();
+        break;
+    default:
+        break;
+    }
+}
+
 static void avrc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param)
 {
     switch (event) {
-    case ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT: {
-        int pct = avrc_to_percent(param->set_abs_vol.volume);
-        audio_set_volume(pct);
-        atomic_store(&volume_reported, pct);   /* the phone already knows this level */
-        ESP_LOGI(TAG, "phone set volume %d%%", pct);
+    case ESP_AVRC_TG_CONNECTION_STATE_EVT:
+        if (BT_DIAG) ESP_LOGI(TAG, "AVRCP target %s", param->conn_stat.connected ? "connected" : "disconnected");
         break;
-    }
-    case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
-        if (param->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
-            int pct = audio_volume();
-            esp_avrc_rn_param_t rn = {.volume = percent_to_avrc(pct)};
-            esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_INTERIM, &rn);
-            atomic_store(&volume_reported, pct);
-            atomic_store(&volume_registered, true);
-        }
+    case ESP_AVRC_TG_PASSTHROUGH_CMD_EVT:
+        ESP_LOGI(TAG, "button 0x%02x %s", param->psth_cmd.key_code, param->psth_cmd.key_state ? "released" : "pressed");
+        if (param->psth_cmd.key_state == ESP_AVRC_PT_CMD_STATE_PRESSED) sink_button(param->psth_cmd.key_code);
         break;
     default:
         break;
     }
-}
-
-/* Called periodically by the control task: tells the phone about volume changes made with the knob */
-static void sync_volume(void)
-{
-    if (!atomic_load(&volume_registered)) return;
-    int pct = audio_volume();
-    if (pct == atomic_load(&volume_reported)) return;
-    esp_avrc_rn_param_t rn = {.volume = percent_to_avrc(pct)};
-    /* A "changed" response completes the registration; the phone registers again to hear the next one */
-    atomic_store(&volume_registered, false);
-    atomic_store(&volume_reported, pct);
-    esp_avrc_tg_send_rn_rsp(ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_CHANGED, &rn);
 }
 
 /* ---------------------------------------------------------------- stack start / stop */
@@ -430,10 +586,7 @@ static void sync_volume(void)
 /* Shuts down whatever part of the stack is running, in reverse order of start_stack() */
 static void stop_stack(void)
 {
-    atomic_store(&state, BT_STATE_STARTING);   /* "busy": keeps the disconnect handler from going visible */
-    if (audio_is_bt()) audio_stop();
-    atomic_store(&sink_started, false);
-
+    set_state(BT_STATE_STARTING);   /* "busy": keeps the disconnect handler from going back to waiting */
     if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED) {
         xSemaphoreTake(info_lock, portMAX_DELAY);
         bool connected = peer_connected;
@@ -441,14 +594,15 @@ static void stop_stack(void)
         memcpy(bda, peer_bda, sizeof(bda));
         xSemaphoreGive(info_lock);
         if (connected) {
-            /* Polite disconnect so the phone does not wait for a link timeout */
-            esp_a2d_sink_disconnect(bda);
+            /* Polite disconnect so the sink does not wait for a link timeout */
+            esp_a2d_source_disconnect(bda);
             for (int i = 0; i < 20 && peer_connected; i++) vTaskDelay(pdMS_TO_TICKS(50));
         }
+        if (atomic_load(&scanning)) esp_bt_gap_cancel_discovery();
         /* AVRCP first: Bluedroid wants it gone before A2DP */
         esp_avrc_ct_deinit();
         esp_avrc_tg_deinit();
-        esp_a2d_sink_deinit();
+        esp_a2d_source_deinit();
         vTaskDelay(pdMS_TO_TICKS(200));   /* profile deinit completes asynchronously in the BTC task */
         esp_bluedroid_disable();
     }
@@ -456,15 +610,21 @@ static void stop_stack(void)
     if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_ENABLED) esp_bt_controller_disable();
     if (esp_bt_controller_get_status() == ESP_BT_CONTROLLER_STATUS_INITED) esp_bt_controller_deinit();
 
-    atomic_store(&avrc_connected, false);
-    atomic_store(&volume_registered, false);
+    atomic_store(&media_step, MEDIA_IDLE);
+    atomic_store(&avrc_ct_up, false);
+    atomic_store(&abs_volume, false);
     atomic_store(&scanning, false);
-    clear_track_info();
+    atomic_store(&reconnecting, false);
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    peer_connected = false;
+    have_pending = false;
+    xSemaphoreGive(info_lock);
     stack_up = false;
     status_set_bluetooth(false);   /* in case the disconnect event never came */
     power_activity(POWER_ACT_BT, false);
-    atomic_store(&state, BT_STATE_OFF);
+    set_state(BT_STATE_OFF);
     ESP_LOGI(TAG, "stopped");
+    report_memory("Bluetooth off");
 }
 
 #define CHECK(call)                                                          \
@@ -478,12 +638,14 @@ static void stop_stack(void)
 
 static void start_stack(void)
 {
-    atomic_store(&state, BT_STATE_STARTING);
-    /* Classic Bluetooth cannot run through light sleep (controller sleep is not enabled), keep the chip up */
+    set_state(BT_STATE_STARTING);
+    report_memory("before Bluetooth start");
+    /* Classic Bluetooth keeps the chip out of light sleep while it runs */
     power_activity(POWER_ACT_BT, true);
-    if (!sink_buf) sink_buf = xStreamBufferCreateWithCaps(SINK_BYTES, 1, MALLOC_CAP_SPIRAM);
-    if (!sink_buf) goto fail;
-    xStreamBufferReset(sink_buf);
+    if (!pcm_buf) pcm_buf = xStreamBufferCreateWithCaps(PCM_BYTES, 1, MALLOC_CAP_SPIRAM);
+    if (!pcm_lock) pcm_lock = xSemaphoreCreateMutex();
+    if (!pcm_buf || !pcm_lock) goto fail;
+    xStreamBufferReset(pcm_buf);
 
     esp_bt_controller_config_t ctrl = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
     CHECK(esp_bt_controller_init(&ctrl));
@@ -499,52 +661,209 @@ static void start_stack(void)
     esp_bt_pin_code_t pin = {'0', '0', '0', '0'};
     CHECK(esp_bt_gap_set_pin(ESP_BT_PIN_TYPE_FIXED, 4, pin));
 
-    /* AVRCP before A2DP, as Bluedroid expects. TG advertises absolute volume support. */
+    /* AVRCP before A2DP, as Bluedroid expects. The controller sets the sink's volume; the target takes the
+     * sink's buttons. (Bluedroid's target cannot offer play-status notifications, only volume ones, so the
+     * sink is not told when playback pauses; see sink_button().) */
     CHECK(esp_avrc_ct_register_callback(avrc_ct_cb));
     CHECK(esp_avrc_ct_init());
     CHECK(esp_avrc_tg_register_callback(avrc_tg_cb));
     CHECK(esp_avrc_tg_init());
-    esp_avrc_rn_evt_cap_mask_t events = {0};
-    esp_avrc_rn_evt_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &events, ESP_AVRC_RN_VOLUME_CHANGE);
-    CHECK(esp_avrc_tg_set_rn_evt_cap(&events));
+    esp_avrc_psth_bit_mask_t keys = {0};
+    const esp_avrc_pt_cmd_t wanted[] = {ESP_AVRC_PT_CMD_PLAY, ESP_AVRC_PT_CMD_PAUSE, ESP_AVRC_PT_CMD_STOP,
+                                        ESP_AVRC_PT_CMD_FORWARD, ESP_AVRC_PT_CMD_BACKWARD};
+    for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); i++)
+        esp_avrc_psth_bit_mask_operation(ESP_AVRC_BIT_MASK_OP_SET, &keys, wanted[i]);
+    CHECK(esp_avrc_tg_set_psth_cmd_filter(ESP_AVRC_PSTH_FILTER_SUPPORTED_CMD, &keys));
 
     CHECK(esp_a2d_register_callback(a2d_cb));
-    CHECK(esp_a2d_sink_register_data_callback(sink_data_cb));
-    CHECK(esp_a2d_sink_init());
+    CHECK(esp_a2d_source_init());
+    CHECK(esp_a2d_source_register_data_callback(source_data_cb));
 
-    /* Show up as a loudspeaker in the phone's device list */
+    /* Show up as a portable audio player (Audio/Video major class) */
     esp_bt_cod_t cod = {
         .major = ESP_BT_COD_MAJOR_DEV_AV,
-        .minor = 0x05,   /* Audio/Video minor class: loudspeaker */
-        .service = ESP_BT_COD_SRVC_RENDERING | ESP_BT_COD_SRVC_AUDIO,   /* values are relative to the field */
+        .minor = 0x07,                    /* Audio/Video minor class: portable audio */
+        .service = ESP_BT_COD_SRVC_AUDIO, /* values are relative to the field */
     };
     esp_bt_gap_set_cod(cod, ESP_BT_INIT_COD);
+    set_connectable(true);
 
+    load_sink();
     stack_up = true;
-    atomic_store(&state, BT_STATE_WAITING);
-    set_visible(true);
-    ESP_LOGI(TAG, "speaker ready as \"%s\"", BT_DEVICE_NAME);
-
-    /* Try the last phone; if it is away or has Bluetooth off this just fails and we stay discoverable */
-    esp_bd_addr_t last;
-    if (load_peer(last)) esp_a2d_sink_connect(last);
+    atomic_store(&auto_reconnect, true);
+    next_reconnect = 0;   /* try the remembered sink right away */
+    reconnect_attempts = 0;
+    set_state(BT_STATE_WAITING);
+    char name[64];
+    bt_saved_name(name, sizeof(name));
+    ESP_LOGI(TAG, "ready as \"%s\"; remembered sink: %s", BT_DEVICE_NAME, have_saved ? (name[0] ? name : "(unnamed)") : "none");
+    report_memory("Bluetooth on");
     return;
 
 fail:
     stop_stack();
-    atomic_store(&state, BT_STATE_FAILED);
+    set_state(BT_STATE_FAILED);
 }
 
-/* Control task: applies mode changes and keeps the phone's volume display in sync */
+/* Starts a connect to bda; reconnect marks our own attempts to reach the remembered sink */
+static void start_connect(const esp_bd_addr_t bda, const char *name, bool reconnect)
+{
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    memcpy(peer_bda, bda, sizeof(peer_bda));
+    strlcpy(peer_name, name, sizeof(peer_name));
+    xSemaphoreGive(info_lock);
+    atomic_store(&reconnecting, reconnect);
+    atomic_store(&connecting_since, now_us());
+    set_state(BT_STATE_CONNECTING);
+    char addr[18];
+    bda_str(bda, addr);
+    ESP_LOGI(TAG, "%s %s \"%s\"", reconnect ? "reconnecting to" : "connecting to", addr, name);
+    esp_bd_addr_t a;
+    memcpy(a, bda, sizeof(a));
+    if (esp_a2d_source_connect(a) != ESP_OK) {
+        ESP_LOGW(TAG, "connect request refused");
+        atomic_store(&reconnecting, false);
+        if (!reconnect) atomic_store(&connect_failed, true);
+        set_state(BT_STATE_WAITING);
+    }
+}
+
+/* Connect picked in the UI: waits until no other connect is running, then replaces any current sink */
+static void run_pending(void)
+{
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    bool pending = have_pending;
+    esp_bd_addr_t bda;
+    memcpy(bda, pending_bda, sizeof(bda));
+    char name[sizeof(found[0].name)] = "";
+    for (int i = 0; i < found_n; i++)
+        if (!memcmp(found[i].bda, bda, sizeof(bda))) strlcpy(name, found[i].name, sizeof(name));
+    bool same = peer_connected && !memcmp(peer_bda, bda, sizeof(bda));
+    bool connected = peer_connected;
+    esp_bd_addr_t current;
+    memcpy(current, peer_bda, sizeof(current));
+    xSemaphoreGive(info_lock);
+    if (!pending) return;
+    bt_state_t st = atomic_load(&state);
+    if (same) {
+        xSemaphoreTake(info_lock, portMAX_DELAY);
+        have_pending = false;   /* already there */
+        xSemaphoreGive(info_lock);
+    } else if (st == BT_STATE_WAITING) {
+        if (atomic_load(&scanning)) {
+            esp_bt_gap_cancel_discovery();   /* inquiry and paging don't mix well; wait for it to stop */
+            return;
+        }
+        xSemaphoreTake(info_lock, portMAX_DELAY);
+        have_pending = false;
+        xSemaphoreGive(info_lock);
+        start_connect(bda, name, false);
+    } else if (connected && (st == BT_STATE_CONNECTED || st == BT_STATE_STREAMING)) {
+        esp_a2d_source_disconnect(current);   /* the new one follows once this link is down */
+    }
+}
+
+/* Reconnects to the remembered sink with a growing delay, while nothing else is going on */
+static void run_reconnect(int64_t now)
+{
+    if (atomic_exchange(&link_event, false)) {
+        /* A link came up or went down: start the backoff over (first retry soon after a drop) */
+        reconnect_attempts = 0;
+        next_reconnect = now + reconnect_delay_ms[0] * 1000LL;
+        if (atomic_load(&state) == BT_STATE_CONNECTED) report_memory("sink connected");
+    }
+    bt_state_t st = atomic_load(&state);
+    if (st == BT_STATE_CONNECTING && now - atomic_load(&connecting_since) > CONNECT_TIMEOUT_MS * 1000LL) {
+        ESP_LOGW(TAG, "connect timed out");
+        if (!atomic_load(&reconnecting)) atomic_store(&connect_failed, true);
+        atomic_store(&reconnecting, false);
+        set_state(BT_STATE_WAITING);
+        return;
+    }
+    if (st != BT_STATE_WAITING || atomic_load(&scanning) || !atomic_load(&auto_reconnect) || now < next_reconnect) return;
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    bool saved = have_saved && !have_pending;
+    esp_bd_addr_t bda;
+    memcpy(bda, saved_bda, sizeof(bda));
+    char name[sizeof(saved_name)];
+    strlcpy(name, saved_name, sizeof(name));
+    xSemaphoreGive(info_lock);
+    if (!saved) return;
+    int n = sizeof(reconnect_delay_ms) / sizeof(reconnect_delay_ms[0]);
+    reconnect_attempts++;
+    next_reconnect = now + reconnect_delay_ms[reconnect_attempts < n ? reconnect_attempts : n - 1] * 1000LL;
+    start_connect(bda, name, true);
+}
+
+/* Starts the audio stream once a sink is connected (and again if it gets suspended) */
+static void run_media(int64_t now)
+{
+    bt_state_t st = atomic_load(&state);
+    media_step_t step = atomic_load(&media_step);
+    if (st != BT_STATE_CONNECTED) return;
+    switch (step) {
+    case MEDIA_IDLE:
+        if (now < atomic_load(&media_not_before)) break;
+        atomic_store(&media_step, MEDIA_CHECKING);
+        media_deadline = now + MEDIA_TIMEOUT_MS * 1000LL;
+        esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_CHECK_SRC_RDY);
+        break;
+    case MEDIA_READY:
+        atomic_store(&media_step, MEDIA_STARTING);
+        media_deadline = now + MEDIA_TIMEOUT_MS * 1000LL;
+        esp_a2d_media_ctrl(ESP_A2D_MEDIA_CTRL_START);
+        break;
+    case MEDIA_CHECKING:
+    case MEDIA_STARTING:
+        if (now > media_deadline) {
+            ESP_LOGW(TAG, "no answer to the stream request, retrying");
+            atomic_store(&media_step, MEDIA_IDLE);
+            atomic_store(&media_not_before, now + MEDIA_RETRY_MS * 1000LL);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+/* One line of counters while connected, so a silent or choppy link can be diagnosed from the serial log */
+static void run_diag(int64_t now)
+{
+    static int64_t last;
+    if (!BT_DIAG || now - last < DIAG_PERIOD_MS * 1000LL) return;
+    int64_t span = now - last;
+    last = now;
+    bt_state_t st = atomic_load(&state);
+    unsigned sent = atomic_exchange(&frames_sent, 0), silent = atomic_exchange(&frames_silent, 0);
+    unsigned under = atomic_exchange(&underruns, 0), calls = atomic_exchange(&reads, 0);
+    if (st != BT_STATE_CONNECTED && st != BT_STATE_STREAMING) return;
+    size_t queued = bt_audio_queued();
+    ESP_LOGI(TAG, "diag: %s, sent %u frames (%u kbps PCM), silence %u frames, %u reads, underruns %u, buffer %u%% "
+             "(%u B), output %s, volume %d%%%s",
+             state_names[st], sent, (unsigned)((uint64_t)sent * 32 * 1000 / (span ? span : 1)), silent, calls, under,
+             (unsigned)(queued * 100 / PCM_BYTES), (unsigned)queued, output_is_bluetooth() ? "Bluetooth" : "DAC",
+             audio_volume(), atomic_load(&abs_volume) ? " (absolute)" : " (scaled PCM)");
+#ifdef CONFIG_BT_A2DP_AUDIO_STATS
+    if (st == BT_STATE_STREAMING) esp_a2d_get_audio_stats(conn_hdl);
+#endif
+}
+
+/* Control task: applies mode changes and runs the connection, stream, volume and diagnostics steps */
 static void ctl_task(void *arg)
 {
     for (;;) {
         bt_mode_t want;
-        if (xQueueReceive(mode_q, &want, pdMS_TO_TICKS(VOLUME_POLL_MS)) == pdTRUE) {
+        if (xQueueReceive(mode_q, &want, pdMS_TO_TICKS(CTL_PERIOD_MS)) == pdTRUE) {
             if (stack_up) stop_stack();
             if (want != BT_MODE_OFF) start_stack();
         }
-        if (stack_up) sync_volume();
+        if (!stack_up) continue;
+        int64_t now = now_us();
+        run_pending();
+        run_reconnect(now);
+        run_media(now);
+        sync_volume();
+        run_diag(now);
     }
 }
 
@@ -580,21 +899,52 @@ int bt_found(bt_found_t *out, int max)
 
 void bt_connect(const uint8_t bda[6])
 {
-    if (!stack_up || atomic_load(&state) != BT_STATE_WAITING) return;
-    if (atomic_load(&scanning)) esp_bt_gap_cancel_discovery();   /* inquiry and paging don't mix well */
+    if (!stack_up || !info_lock) return;
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    memcpy(pending_bda, bda, sizeof(pending_bda));
+    have_pending = true;
+    xSemaphoreGive(info_lock);
     atomic_store(&connect_failed, false);
-    atomic_store(&state, BT_STATE_CONNECTING);
-    esp_bd_addr_t addr;
-    memcpy(addr, bda, sizeof(addr));
-    if (esp_a2d_sink_connect(addr) != ESP_OK) {
-        atomic_store(&connect_failed, true);
-        atomic_store(&state, BT_STATE_WAITING);
-    }
+    /* The control task connects as soon as nothing else is in the way */
 }
 
 bool bt_connect_failed(void)
 {
     return atomic_load(&connect_failed);
+}
+
+bool bt_reconnecting(void)
+{
+    return atomic_load(&reconnecting) && atomic_load(&state) == BT_STATE_CONNECTING;
+}
+
+void bt_disconnect(void)
+{
+    if (!info_lock) return;
+    atomic_store(&auto_reconnect, false);
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    have_pending = false;
+    bool connected = peer_connected;
+    esp_bd_addr_t bda;
+    memcpy(bda, peer_bda, sizeof(bda));
+    xSemaphoreGive(info_lock);
+    if (connected && stack_up) esp_a2d_source_disconnect(bda);
+}
+
+void bt_forget(void)
+{
+    if (!info_lock) return;
+    bt_disconnect();
+    xSemaphoreTake(info_lock, portMAX_DELAY);
+    bool saved = have_saved;
+    esp_bd_addr_t bda;
+    memcpy(bda, saved_bda, sizeof(bda));
+    have_saved = false;
+    saved_name[0] = '\0';
+    xSemaphoreGive(info_lock);
+    erase_sink();
+    if (saved && stack_up) esp_bt_gap_remove_bond_device(bda);
+    ESP_LOGI(TAG, "remembered sink forgotten");
 }
 
 esp_err_t bt_init(void)
@@ -603,7 +953,7 @@ esp_err_t bt_init(void)
     mode_q = xQueueCreate(2, sizeof(bt_mode_t));
     if (!info_lock || !mode_q || xTaskCreatePinnedToCore(ctl_task, "bt_ctl", CTL_STACK, NULL, 4, NULL, 0) != pdPASS)
         return ESP_ERR_NO_MEM;
-    bt_mode_t saved = settings_get()->bt_mode == BT_MODE_SPEAKER ? BT_MODE_SPEAKER : BT_MODE_OFF;
+    bt_mode_t saved = settings_get()->bt_mode == BT_MODE_ON ? BT_MODE_ON : BT_MODE_OFF;
     /* Safety net: if the last reset was a crash, don't bring Bluetooth up automatically. Otherwise a fault in
      * the stack start-up would reboot the device in a loop with no way to reach the off switch. */
     esp_reset_reason_t why = esp_reset_reason();
@@ -622,7 +972,7 @@ void bt_set_mode(bt_mode_t m)
     if (!mode_q || m == atomic_load(&mode)) return;
     atomic_store(&mode, m);
     settings_set_bt_mode(m);
-    atomic_store(&state, BT_STATE_STARTING);   /* immediate feedback; the task sets the real state */
+    set_state(BT_STATE_STARTING);   /* immediate feedback; the task sets the real state */
     /* Only the latest wish matters: replace anything still queued */
     xQueueReset(mode_q);
     xQueueSend(mode_q, &m, 0);
@@ -644,85 +994,59 @@ void bt_peer_name(char *out, size_t n)
         out[0] = '\0';
         return;
     }
+    bt_state_t st = atomic_load(&state);
     xSemaphoreTake(info_lock, portMAX_DELAY);
-    strlcpy(out, peer_connected ? peer_name : "", n);
+    strlcpy(out, peer_connected || st == BT_STATE_CONNECTING ? peer_name : "", n);
     xSemaphoreGive(info_lock);
 }
 
-void bt_track_info(char *title, size_t title_n, char *artist, size_t artist_n)
+void bt_saved_name(char *out, size_t n)
 {
     if (!info_lock) {
-        title[0] = artist[0] = '\0';
+        out[0] = '\0';
         return;
     }
     xSemaphoreTake(info_lock, portMAX_DELAY);
-    strlcpy(title, track_title, title_n);
-    strlcpy(artist, track_artist, artist_n);
+    strlcpy(out, have_saved ? saved_name : "", n);
     xSemaphoreGive(info_lock);
 }
 
-bool bt_remote_playing(void)
+bool bt_volume_absolute(void)
 {
-    return atomic_load(&remote_playing);
+    return atomic_load(&abs_volume) && atomic_load(&avrc_ct_up);
 }
 
-void bt_remote_command(bt_cmd_t cmd)
+bool bt_audio_ready(void)
 {
-    static const uint8_t keys[] = {
-        [BT_CMD_PLAY] = ESP_AVRC_PT_CMD_PLAY, [BT_CMD_PAUSE] = ESP_AVRC_PT_CMD_PAUSE,
-        [BT_CMD_NEXT] = ESP_AVRC_PT_CMD_FORWARD, [BT_CMD_PREVIOUS] = ESP_AVRC_PT_CMD_BACKWARD,
-    };
-    if (!atomic_load(&avrc_connected)) return;
-    /* A button press is a press followed by a release */
-    esp_avrc_ct_send_passthrough_cmd(next_tl(), keys[cmd], ESP_AVRC_PT_CMD_STATE_PRESSED);
-    esp_avrc_ct_send_passthrough_cmd(next_tl(), keys[cmd], ESP_AVRC_PT_CMD_STATE_RELEASED);
+    return atomic_load(&state) == BT_STATE_STREAMING;
 }
 
-void bt_disconnect(void)
+size_t bt_audio_write(const int16_t *pcm, size_t frames, unsigned timeout_ms)
 {
-    if (!info_lock) return;
-    xSemaphoreTake(info_lock, portMAX_DELAY);
-    bool connected = peer_connected;
-    esp_bd_addr_t bda;
-    memcpy(bda, peer_bda, sizeof(bda));
-    xSemaphoreGive(info_lock);
-    if (connected) esp_a2d_sink_disconnect(bda);
+    if (!pcm_buf) return 0;
+    /* Partial writes stay whole frames: the reader only takes multiples of 4 bytes and the size is one too */
+    return xStreamBufferSend(pcm_buf, pcm, frames * 4, pdMS_TO_TICKS(timeout_ms)) / 4;
 }
 
-bool bt_sink_active(void)
+void bt_audio_flush(void)
 {
-    return atomic_load(&sink_started);
+    if (!pcm_buf) return;
+    xSemaphoreTake(pcm_lock, portMAX_DELAY);
+    xStreamBufferReset(pcm_buf);
+    xSemaphoreGive(pcm_lock);
 }
 
-unsigned bt_sink_rate(void)
+void bt_audio_hold(bool on)
 {
-    return atomic_load(&sink_rate);
+    atomic_store(&hold, on);
 }
 
-unsigned bt_sink_channels(void)
+size_t bt_audio_queued(void)
 {
-    return atomic_load(&sink_channels);
+    return pcm_buf ? xStreamBufferBytesAvailable(pcm_buf) : 0;
 }
 
-size_t bt_sink_read(void *buf, size_t n, unsigned timeout_ms)
+size_t bt_audio_capacity(void)
 {
-    if (!sink_buf) return 0;
-    size_t frame = 2 * bt_sink_channels();
-    n -= n % frame;   /* the buffer only ever holds whole frames, so whole-frame reads stay aligned */
-    return xStreamBufferReceive(sink_buf, buf, n, pdMS_TO_TICKS(timeout_ms));
-}
-
-size_t bt_sink_buffered(void)
-{
-    return sink_buf ? xStreamBufferBytesAvailable(sink_buf) : 0;
-}
-
-size_t bt_sink_capacity(void)
-{
-    return SINK_BYTES;
-}
-
-void bt_sink_flush(void)
-{
-    if (sink_buf) xStreamBufferReset(sink_buf);
+    return PCM_BYTES;
 }

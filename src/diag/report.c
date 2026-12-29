@@ -1,6 +1,7 @@
 /* Hardware report storage and printing. See report.h. */
 #include <stdarg.h>
 #include <stdio.h>
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "report.h"
 
@@ -27,4 +28,14 @@ void report_print_all(void)
 {
     ESP_LOGI(TAG, "---- hardware report ----");
     for (int i = 0; i < REPORT_COUNT; i++) ESP_LOGI(TAG, "%-10s %s", names[i], results[i]);
+    report_memory("boot");
+}
+
+void report_memory(const char *label)
+{
+    ESP_LOGI(TAG, "memory (%s): internal free %u B, min %u B, largest %u B; PSRAM free %u KB", label,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }

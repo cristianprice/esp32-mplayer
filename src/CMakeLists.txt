@@ -38,7 +38,8 @@ set(srcs
     radio/stream.c          # internet radio download + ICY metadata
     radio/stations.c        # station list (radio.json on the SD card)
     ui/ui_radio.c           # radio station list + player
-    bt/bt.c                 # Bluetooth speaker (A2DP sink + AVRCP)
+    audio/output.c          # audio output: DAC or Bluetooth, volume
+    bt/bt.c                 # Bluetooth headphones/speakers (A2DP source + AVRCP)
     ui/ui_bt.c)             # Bluetooth screen
 
 # REQUIRES lists the ESP-IDF components these files use; managed components (LVGL, LCD/touch drivers)

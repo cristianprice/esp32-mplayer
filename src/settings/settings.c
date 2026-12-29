@@ -38,6 +38,7 @@ esp_err_t settings_init(void)
         if (nvs_get_u32(h, "timer", &v) == ESP_OK && v >= 1 && v < 24 * 3600) cur.timer_s = v;
         if (nvs_get_u32(h, "power", &v) == ESP_OK && v <= 2) cur.power_mode = v;
         if (nvs_get_u32(h, "bt", &v) == ESP_OK && v <= 1) cur.bt_mode = v;
+        if (nvs_get_u32(h, "usb", &v) == ESP_OK && v <= 1) cur.usb_audio = v;
         nvs_close(h);
     }
     return ESP_OK;
@@ -79,4 +80,11 @@ void settings_set_bt_mode(uint8_t mode)
     if (mode == cur.bt_mode) return;
     cur.bt_mode = mode;
     save_u32("bt", mode);
+}
+
+void settings_set_usb_audio(uint8_t on)
+{
+    if (on == cur.usb_audio) return;
+    cur.usb_audio = on;
+    save_u32("usb", on);
 }

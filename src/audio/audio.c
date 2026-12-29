@@ -27,6 +27,10 @@
  *
  * Alarm: audio_alarm() (used by the countdown timer) stops the music and plays a generated beep
  * pattern instead, until the next request (normally audio_stop()) or ALARM_MAX_S.
+ *
+ * USB audio: audio_play_usb() (called by usbaudio/usb_audio.c when the PC starts streaming) plays the PC's
+ * stream instead, read from usb_audio's drift FIFO in USB_BLOCK chunks (play_usb), until the PC stops
+ * streaming or another request arrives. Like a radio stream it has no queue.
  */
 #include <math.h>
 #include <stdatomic.h>
@@ -60,6 +64,7 @@
 #include "pins.h"
 #include "power.h"
 #include "stream.h"
+#include "usb_audio.h"
 
 #define READ_BYTES     (32 * 1024)  /* file bytes read from the SD card per chunk */
 #define DECODE_BYTES   (16 * 1024)  /* initial decoder output buffer; grown on demand (e.g. 24-bit FLAC blocks) */
@@ -78,6 +83,7 @@
 #define ALARM_RAMP_MS  5            /* fade in/out per beep, so the tone starts and ends without a click */
 #define ALARM_MAX_S    60           /* safety stop if nobody calls audio_stop() */
 #define ALARM_BLOCK    240          /* frames generated per write (~11 ms) */
+#define USB_BLOCK      240          /* USB audio: frames read from the FIFO per write (5 ms at 48 kHz) */
 
 /* What a request asks the audio task to do */
 typedef enum {
@@ -87,6 +93,7 @@ typedef enum {
     REQ_PREVIOUS,   /* restart the track, or go to the previous one in its first seconds */
     REQ_ALARM,      /* stop the music and beep until the next request */
     REQ_STREAM,     /* play the internet radio stream at `path` (a URL); no queue */
+    REQ_USB,        /* play what the PC streams over USB (usb_audio.h); no queue */
 } request_type_t;
 
 typedef struct {
@@ -128,7 +135,7 @@ static atomic_uint elapsed;               /* seconds played of the current track
 static atomic_uint serial;                /* last track id handed out; ids start at 1 */
 static atomic_int queue_index, queue_count;
 /* What the current (or last) track comes from; decides which screen shows it */
-typedef enum { SRC_FILE, SRC_STREAM } source_kind_t;
+typedef enum { SRC_FILE, SRC_STREAM, SRC_USB } source_kind_t;
 static atomic_int source_kind;            /* source_kind_t */
 
 /* Current track (path + id) shown by the UI. Written by both the UI (audio_play) and the audio task
@@ -231,6 +238,24 @@ esp_err_t audio_play_stream(const char *url)
 bool audio_is_stream(void)
 {
     return atomic_load(&source_kind) == SRC_STREAM;
+}
+
+esp_err_t audio_play_usb(void)
+{
+    if (!requests) return ESP_ERR_INVALID_STATE;
+    request_t request = {.type = REQ_USB};
+    strlcpy(request.path, AUDIO_USB_TRACK, sizeof(request.path));
+    request.id = atomic_fetch_add(&serial, 1) + 1;
+    atomic_store(&paused, false);
+    atomic_store(&source_kind, SRC_USB);
+    set_track(request.path, request.id);
+    send(&request, true);
+    return ESP_OK;
+}
+
+bool audio_is_usb(void)
+{
+    return atomic_load(&source_kind) == SRC_USB;
 }
 
 void audio_stop(void)
@@ -549,6 +574,51 @@ static void play_alarm(void)
     output_close(true);   /* dismissed: stop the beeps at once, also on Bluetooth */
 }
 
+/* Plays the PC's USB audio stream until it stops (alt setting 0, suspend, unplug, 1 s without packets) or a
+ * new request arrives. The FIFO hands out exactly USB_BLOCK frames per call (silence while it prefills), and
+ * output_write() blocks until the DAC or Bluetooth has room, which paces the loop at the device's clock; the
+ * FIFO's drift correction absorbs the difference to the PC's clock. Mute from the PC zeroes the block; the
+ * volume is applied by the output as for any track. The block is PSRAM: output.c copies it on. */
+static void play_usb(void)
+{
+    int16_t *block = heap_caps_malloc(USB_BLOCK * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    unsigned rate = usb_audio_rate();
+    if (!block) return;
+    if (output_open(rate) != ESP_OK) {
+        output_close(true);
+        heap_caps_free(block);
+        return;
+    }
+    ESP_LOGI(TAG, "Playing USB audio: %u Hz", rate);
+    usb_audio_consume(true);
+    uint64_t frames_played = 0;
+    while (!interrupted() && usb_audio_stream_alive()) {
+        if (atomic_load(&paused)) {
+            /* Pausing a live stream can only mean "silent until resumed": carry on from fresh data afterwards */
+            usb_audio_consume(false);
+            if (!wait_while_paused()) break;
+            usb_audio_consume(true);
+        }
+        if (usb_audio_rate() != rate) {
+            /* The PC switched between 44.1 and 48 kHz: restart the output at the new rate */
+            rate = usb_audio_rate();
+            ESP_LOGI(TAG, "USB audio rate changed to %u Hz", rate);
+            output_close(true);
+            if (output_open(rate) != ESP_OK) break;
+            usb_audio_consume(true);
+        }
+        /* "Playing" from the first real samples on; it stays so through short gaps */
+        if (usb_audio_read(block, USB_BLOCK) && audio_state() != AUDIO_PLAYING) set_state(AUDIO_PLAYING);
+        if (usb_audio_muted()) memset(block, 0, USB_BLOCK * 2 * sizeof(int16_t));
+        if (output_write(block, USB_BLOCK) != ESP_OK) break;
+        frames_played += USB_BLOCK;
+        atomic_store(&elapsed, frames_played / rate);
+    }
+    usb_audio_consume(false);
+    output_close(true);
+    heap_caps_free(block);
+}
+
 /* Builds the play queue from the playable files in the folder holding `path` and points it at `path`.
  * The folder listing is reused as the queue: the playable entries are packed to the front of it. */
 static void build_queue(const char *path)
@@ -646,6 +716,17 @@ static void audio_task(void *arg)
             /* The music (if any) was interrupted by this request and is not resumed afterwards */
             set_state(AUDIO_IDLE);
             play_alarm();
+            continue;
+        }
+        if (request.type == REQ_USB) {
+            /* No queue, like a stream. Whatever played before is stopped, not resumed afterwards: a file
+             * cannot be resumed mid-track yet, and a radio stream would have to reconnect anyway. */
+            atomic_store(&queue_count, 0);
+            atomic_store(&queue_index, 0);
+            atomic_store(&elapsed, 0);
+            set_state(AUDIO_LOADING);
+            play_usb();
+            if (!interrupted()) set_state(AUDIO_IDLE);   /* the PC stopped streaming */
             continue;
         }
         unsigned id;

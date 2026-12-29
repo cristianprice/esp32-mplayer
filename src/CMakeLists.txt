@@ -3,6 +3,7 @@ set(srcs
     main.c
     bus/i2c_bus.c           # shared I2C bus (touch + haptics)
     diag/report.c           # hardware bring-up report
+    diag/console.c          # serial debug console (DIAG_CONSOLE)
     display/display.c       # backlight + ST77916 LCD
     touch/touch.c           # CST816 touch
     haptics/haptics.c       # DRV2605L vibration driver
@@ -38,7 +39,8 @@ set(srcs
     radio/stream.c          # internet radio download + ICY metadata
     radio/stations.c        # station list (radio.json on the SD card)
     ui/ui_radio.c           # radio station list + player
-    bt/bt.c                 # Bluetooth speaker (A2DP sink + AVRCP)
+    audio/output.c          # audio output: DAC or Bluetooth, volume
+    bt/bt.c                 # Bluetooth headphones/speakers (A2DP source + AVRCP)
     ui/ui_bt.c              # Bluetooth screen
     portal/portal.c         # Wi-Fi setup access point + DNS + web page (captive portal)
     portal/portal_proto.c   # DNS answer builder, form decoding, HTML escaping (host-tested)
@@ -48,5 +50,6 @@ set(srcs
 # come from idf_component.yml.
 idf_component_register(SRCS ${srcs}
                        INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer video radio bt portal
-                       REQUIRES esp_timer esp_pm esp_http_client esp-tls mbedtls esp_driver_jpeg nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif bt esp_http_server
+                       REQUIRES esp_timer esp_pm esp_http_client esp-tls mbedtls esp_driver_jpeg nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif bt
+                                esp_driver_usb_serial_jtag esp_http_server
                                 esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

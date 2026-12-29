@@ -14,5 +14,8 @@ typedef enum {
 /* Stores (and logs) the result text for a feature. printf-style formatting. */
 void report_set(report_item_t item, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
-/* Logs the stored result of every feature as a summary table. */
+/* Logs the stored result of every feature as a summary table, then the memory figures. */
 void report_print_all(void);
+
+/* Logs internal RAM free / minimum ever free / largest block and PSRAM free, tagged with label. */
+void report_memory(const char *label);

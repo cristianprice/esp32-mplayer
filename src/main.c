@@ -19,6 +19,7 @@
 #include "countdown.h"
 #include "power.h"
 #include "bt.h"
+#include "console.h"
 
 void app_main(void)
 {
@@ -45,6 +46,7 @@ void app_main(void)
     countdown_init();                                   /* timer engine, before the UI that uses it */
     ui_init();                                          /* needs display, touch and knob to exist */
     net_init();                                         /* after the UI so the status icon can show Wi-Fi state */
-    bt_init();                                          /* after audio + settings; starts the speaker if it was left on */
+    bt_init();                                          /* after audio + settings; starts Bluetooth if it was left on */
+    console_start();                                    /* serial debug commands (DIAG_CONSOLE) */
     report_print_all();
 }

@@ -27,7 +27,8 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 - **UI**: LVGL 9 on the round display, touch and knob share one focus group; orange-on-black theme with
   border-only buttons (selected item filled orange with a black icon).
-- **Home menu**: radial ring of 9 entries (Library, Radio, Video, Photos, Clock, Timer, Wi-Fi, FTP, Settings).
+- **Home menu**: radial ring of 10 entries (Library, Radio, Video, Photos, Clock, Timer, Wi-Fi, FTP, Bluetooth,
+  Settings).
 - **Settings**: brightness arc, power mode, screen-off timeout, free/total space of the SD card.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
 - **Power modes** (Settings, tap to cycle, saved): CPU speed scales with load and the chip light-sleeps when idle.
@@ -87,19 +88,39 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   ```json
   [ {"name": "SomaFM Groove Salad", "genre": "Chill", "url": "http://ice1.somafm.com/groovesalad-128-mp3"} ]
   ```
+- **Bluetooth headphones and speakers** (A2DP source, SBC 44.1 kHz stereo): whatever plays (Library, radio,
+  the timer alarm) goes to the connected headphones or speaker instead of the DAC, which is muted meanwhile.
+  Any decoder rate is resampled to 44.1 kHz. If the link drops or stops taking audio, playback carries on
+  through the DAC without stopping, and moves back once the headphones are reconnected. The knob sets the
+  headphones' own volume when they support AVRCP absolute volume, otherwise it scales the audio; their
+  play/pause, next and previous buttons control the player. Off by default.
+
+  To pair: open Bluetooth on the home menu, tap **Bluetooth: On**, put the headphones in pairing mode (usually
+  hold the power button until the light flashes), tap **Scan** and pick them from the list (name and signal
+  strength); pairing needs no PIN (legacy devices get `0000`). The device is remembered and reconnected at
+  boot and when the link is lost. **Disconnect** drops the link until you pick a device again or restart
+  Bluetooth; **Forget** also drops the remembered device. The status bar shows a Bluetooth icon while
+  connected; tapping it opens the Bluetooth screen.
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-Video soundtrack, cover art from FLAC/M4A/OGG tags, spectrum visualiser, Bluetooth A2DP (sink: phone plays
-through the device; source: device plays to Bluetooth headphones), USB audio.
+Video soundtrack, cover art from FLAC/M4A/OGG tags, spectrum visualiser, USB audio.
 
 ## Build and flash
 
 ```
 pio run                                        # incremental build
-pio run -t upload --upload-port /dev/ttyACM0   # flash (USB-C notch down)
+pio run -t upload                              # flash (USB-C notch down)
 ```
+
+The upload and monitor port are pinned in `platformio.ini` to this board's `/dev/serial/by-id/` path, so
+another board on the same host is never flashed by mistake; change it there for a different board.
+
+With the debug console on (`DIAG_CONSOLE` in `src/diag/console.c`), commands typed into the serial monitor
+drive the player and Bluetooth without the screen: `help`, `bt on`, `scan`, `list`, `connect N`, `disconnect`,
+`forget`, `play /sdcard/music/song.mp3`, `radio URL`, `vol 30`, `alarm`, `ls DIR`, `mem`. `BT_DIAG` in
+`src/bt/bt.c` logs the Bluetooth state changes and, every 5 s while connected, the audio counters.
 
 Host tests for the platform-independent code:
 
@@ -112,4 +133,4 @@ cc -Wall -Wextra -Werror -Isrc/portal tests/portal_proto_test.c src/portal/porta
 ## Source layout
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
-`settings`, `power`, `status`, `net`, `portal` (Wi-Fi setup from a phone, see `src/portal/README.md`), `ftp`, `library`, `audio`, `radio`, `clock`, `ui`, `diag`.
+`settings`, `power`, `status`, `net`, `portal` (Wi-Fi setup from a phone, see `src/portal/README.md`), `ftp`, `library`, `audio`, `radio`, `clock`, `bt`, `ui`, `diag`.

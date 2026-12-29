@@ -56,7 +56,7 @@ static void open_wifi(void)
     ui_nav_open(SCREEN_WIFI);
 }
 
-/* Tapping the Bluetooth icon (shown while a phone is connected) opens the Bluetooth screen */
+/* Tapping the Bluetooth icon (shown while headphones are connected) opens the Bluetooth screen */
 static void open_bt(void)
 {
     ui_nav_open(SCREEN_BT);

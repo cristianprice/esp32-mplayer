@@ -41,8 +41,13 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 - **Status bar**: Wi-Fi icon and battery level (percent from a LiPo discharge curve, smoothed; a charge icon on
   USB power, where the level cannot be read); tapping the Wi-Fi icon opens the Wi-Fi screen.
 - **Wi-Fi**: scan, select network, on-screen keyboard for the password, credentials saved, auto-reconnect.
-- **FTP server**: anonymous read/write on the SD card (passive and active modes), switched on/off from the
-  FTP screen (off by default).
+- **FTP server**: anonymous read/write on the SD card (passive and active modes, up to 3 connections, idle
+  connections closed after 5 minutes). Switched on/off from the FTP screen (off by default); the choice is saved
+  and the server starts by itself whenever Wi-Fi connects and stops when it disconnects. Files the player has
+  open (current track or video) cannot be deleted, renamed or overwritten: the client gets `450 File is in use`.
+  FatFs's own lock table (`CONFIG_FATFS_FS_LOCK`) backs this up for every open file. An upload cut short (Wi-Fi
+  lost, server switched off) is deleted rather than left truncated. Card I/O is done in 8 KB pieces at a lower
+  task priority than audio/video so large transfers do not starve playback.
 - **Library and audio playback**: browse the SD card and tap a track to play it through the onboard DAC.
   Supported: MP3, AAC (`.aac`), M4A (AAC/ALAC, `moov` before `mdat` only), FLAC, WAV (PCM/ADPCM/G.711,
   8-32 bit), OGG Vorbis and Opus (`.ogg`, `.oga`, `.opus`). The other playable files of the folder are
@@ -87,11 +92,15 @@ pio run                                        # incremental build
 pio run -t upload --upload-port /dev/ttyACM0   # flash (USB-C notch down)
 ```
 
-Host tests for the platform-independent audio code:
+`sdkconfig.defaults` only fills in options missing from the generated `sdkconfig.esp32s31_lcd180`. After pulling a
+change to the defaults (e.g. `CONFIG_FATFS_FS_LOCK`), delete `sdkconfig.esp32s31_lcd180` so it is regenerated.
+
+Host tests for the platform-independent code:
 
 ```
 cc -Isrc/audio tests/id3_cover_test.c src/audio/id3_cover.c && ./a.out
 cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
+cc -Wall -Wextra -Werror -Isrc/storage tests/file_busy_test.c src/storage/file_busy.c -lpthread && ./a.out
 ```
 
 ## Source layout

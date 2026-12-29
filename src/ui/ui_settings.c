@@ -45,13 +45,19 @@ static void timeout_cb(lv_event_t *e)
     idle_settings_changed();
 }
 
+/* Mode name for the power pill: "Power: Performance" is 146 px of text in a 150 px pill, so that one is shortened */
+static const char *pill_mode_name(power_mode_t m)
+{
+    return m == POWER_PERFORMANCE ? "Perf" : power_mode_name(m);
+}
+
 /* Power button tapped: step to the next mode (Auto -> Saver -> Performance -> Auto). power_set_mode() applies it
  * at once and saves it. */
 static void power_cb(lv_event_t *e)
 {
     power_mode_t m = (power_mode() + 1) % POWER_MODE_COUNT;
     power_set_mode(m);
-    lv_label_set_text_fmt(lv_event_get_user_data(e), "Power: %s", power_mode_name(m));
+    lv_label_set_text_fmt(lv_event_get_user_data(e), "Power: %s", pill_mode_name(m));
 }
 
 /* "USB: On/Off" part of the USB pill tapped: switch the USB sound card on or off (saved). On, the PC sees a
@@ -145,7 +151,7 @@ lv_obj_t *ui_settings_create(void)
     lv_obj_set_style_radius(pwr, LV_RADIUS_CIRCLE, 0);
     theme_button(pwr);
     lv_obj_t *pwr_label = lv_label_create(pwr);
-    lv_label_set_text_fmt(pwr_label, "Power: %s", power_mode_name(power_mode()));
+    lv_label_set_text_fmt(pwr_label, "Power: %s", pill_mode_name(power_mode()));
     lv_obj_center(pwr_label);
     lv_obj_add_event_cb(pwr, power_cb, LV_EVENT_CLICKED, pwr_label);
     /* Power and USB share one row, centred together: 150 + 4 + 98 = 252 px, so Power sits 51 px left of centre.

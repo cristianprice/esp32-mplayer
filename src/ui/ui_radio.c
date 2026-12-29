@@ -90,7 +90,8 @@ lv_obj_t *ui_radio_play_create(void)
     player_scr = scr;
     lv_obj_add_event_cb(scr, player_deleted_cb, LV_EVENT_DELETE, NULL);
 
-    /* Spectrum visualiser behind everything (the radio has no cover, so cover mode just shows nothing there) */
+    /* Spectrum visualiser behind everything. The radio has no cover, so cover mode leaves the centre empty
+     * apart from the visualiser's own "Tap for visualiser" hint, which fades after a few seconds. */
     ui_viz_create(scr, NULL, NULL);
 
     /* Buffer gauge around the rim: how full the download buffer is (empty = about to stutter) */
@@ -108,45 +109,62 @@ lv_obj_t *ui_radio_play_create(void)
     lv_obj_remove_flag(buffer_arc, LV_OBJ_FLAG_CLICKABLE);   /* display only */
     lv_group_remove_obj(buffer_arc);                           /* not a knob target either */
 
+    /* Text column, every box kept clear of the visualiser's bars (geometry in ui_viz.h; y from the centre):
+     *   genre    y -132..-116  in the bar-free top gap, 112 px wide there (cut with "..." beyond)
+     *   (hint)   y  -86..-70   ui_viz's cover-mode hint
+     *   name     y  -58..-28   inside the disc, 152 px wide, scrolls when longer
+     *   title    y  -22..22    inside the disc, two lines of 186 px, cut with "..." beyond
+     *   status   y   28..44    inside the disc
+     *   toggle   y   50..102   52 px circle: clears the 152-degree bars (36 px from its centre) and Back (y 110) */
+    const int32_t line14 = lv_font_get_line_height(&lv_font_montserrat_14);   /* 16 */
+    const int32_t line20 = lv_font_get_line_height(&lv_font_montserrat_20);   /* 22 */
+    const int32_t line28 = lv_font_get_line_height(&lv_font_montserrat_28);   /* 30 */
+
+    /* Genre comes from radio.json, so it can be any length: one line, cut to the gap's width */
     genre_label = lv_label_create(scr);
+    lv_obj_set_size(genre_label, ui_viz_gap_width(-116), line14);
+    lv_label_set_long_mode(genre_label, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_align(genre_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(genre_label, THEME_DIM, 0);
     lv_label_set_text(genre_label, now.genre[0] ? now.genre : "Radio");
-    lv_obj_align(genre_label, LV_ALIGN_CENTER, 0, -112);
+    lv_obj_align(genre_label, LV_ALIGN_CENTER, 0, -116 - line14 / 2);
 
-    /* Station name: scrolls sideways when it is wider than the screen allows at that height */
+    /* Station name: scrolls sideways when it is wider than the disc allows at that height */
     name_label = lv_label_create(scr);
-    lv_obj_set_width(name_label, 250);
+    lv_obj_set_width(name_label, ui_viz_text_width(-58, -58 + line28));
     lv_label_set_long_mode(name_label, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
     lv_obj_set_style_text_align(name_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(name_label, &lv_font_montserrat_28, 0);
     lv_obj_set_style_text_color(name_label, THEME_ACCENT, 0);
     lv_label_set_text(name_label, now.name);
-    lv_obj_align(name_label, LV_ALIGN_CENTER, 0, -78);
+    lv_obj_align(name_label, LV_ALIGN_CENTER, 0, -58 + line28 / 2);
 
-    /* Song title: up to three lines, cut with "..." beyond that */
+    /* Song title: up to two lines, cut with "..." beyond that */
     title_label = lv_label_create(scr);
-    lv_obj_set_size(title_label, 250, 60);
+    lv_obj_set_size(title_label, ui_viz_text_width(-line20, line20), 2 * line20);
     lv_label_set_long_mode(title_label, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_style_text_align(title_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(title_label, &lv_font_montserrat_20, 0);
     lv_obj_set_style_text_color(title_label, THEME_TEXT, 0);
     lv_label_set_text(title_label, "");
-    lv_obj_align(title_label, LV_ALIGN_CENTER, 0, -14);
+    lv_obj_align(title_label, LV_ALIGN_CENTER, 0, 0);
 
     status_label = lv_label_create(scr);
+    lv_obj_set_width(status_label, ui_viz_text_width(28, 28 + line14));
+    lv_obj_set_style_text_align(status_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(status_label, THEME_DIM, 0);
     lv_label_set_text(status_label, "");
-    lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 32);
+    lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 28 + line14 / 2);
 
     lv_obj_t *toggle = lv_button_create(scr);
-    lv_obj_set_size(toggle, 64, 64);
+    lv_obj_set_size(toggle, 52, 52);
     lv_obj_set_style_radius(toggle, LV_RADIUS_CIRCLE, 0);
     theme_button(toggle);
     toggle_label = lv_label_create(toggle);
     lv_obj_set_style_text_font(toggle_label, &lv_font_montserrat_28, 0);
     lv_obj_center(toggle_label);
     lv_obj_add_event_cb(toggle, toggle_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_align(toggle, LV_ALIGN_CENTER, 0, 86);
+    lv_obj_align(toggle, LV_ALIGN_CENTER, 0, 76);
 
     ui_nav_add_back_button_to(scr, SCREEN_RADIO);
     refresh_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);

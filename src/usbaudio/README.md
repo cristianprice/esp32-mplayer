@@ -84,8 +84,8 @@ AudioControl interrupt IN endpoint: tells the PC when the volume was changed on 
 
 ## Cost
 
-- Flash: 33.5 KB (firmware 3208340 -> 3241894 bytes).
-- Internal RAM: 2.8 KB static (91216 -> 94024 bytes): TinyUSB device state, the DWC2 endpoint table and the
+- Flash: 34 KB (firmware 3208340 -> 3242516 bytes).
+- Internal RAM: 2.8 KB static (91216 -> 94032 bytes): TinyUSB device state, the DWC2 endpoint table and the
   audio endpoint buffers (DMA-capable), plus this module's small buffers. Present even when USB audio is off.
 - Once enabled: a 6 KB task stack and the 32 KB ring, both in PSRAM, plus an estimated 0.8 KB of internal heap
   (task control block about 0.35 KB, which FreeRTOS keeps internal; interrupt, PHY handle, PM lock; not measured).

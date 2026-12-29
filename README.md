@@ -102,7 +102,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   Media keys (play/pause/next on the PC) are not provided. Off by default: while on, the USB PHY stays
   powered and light sleep is blocked; **USB: Off** disconnects from the PC at once (the USB task and its
   buffer stay allocated until the next reboot). Flashing and the serial console use the other cable
-  orientation (notch down) and are not affected. Cost: about 33 KB flash and 2.8 KB static internal RAM
+  orientation (notch down) and are not affected. Cost: about 34 KB flash and 2.8 KB static internal RAM
   (TinyUSB state and endpoint buffers, also while off) plus, once enabled, a 6 KB task stack and the 32 KB
   buffer, both in PSRAM. Details and PC test steps: [src/usbaudio/README.md](src/usbaudio/README.md).
 - **Haptics**: DRV2605L driver.

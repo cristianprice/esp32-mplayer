@@ -209,11 +209,16 @@ static void deleted_cb(lv_event_t *event)
     lv_free(view);
 }
 
-/* Creates one round control button with a symbol, centred x pixels from the middle of the row */
+/* Creates one round control button with a symbol, centred x pixels from the middle of the row.
+ * The row is too wide for the disc at this height, so the outer buttons sit on the bass bars (r 108..160 at
+ * about 120 degrees). A black fill instead of the usual ghost button keeps the bars from showing through
+ * the symbol: they pass behind the button. */
 static lv_obj_t *control(lv_obj_t *scr, const char *symbol, int x, lv_event_cb_t cb, player_view_t *view)
 {
     lv_obj_t *button = lv_button_create(scr);
     theme_button(button);
+    lv_obj_set_style_bg_color(button, THEME_BG, 0);
+    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
     lv_obj_set_size(button, 56, 48);
     lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
     lv_obj_align(button, LV_ALIGN_CENTER, x, 66);
@@ -241,9 +246,17 @@ lv_obj_t *ui_player_create(void)
     lv_obj_add_flag(background, LV_OBJ_FLAG_HIDDEN);
     ui_nav_add_back_button_to(scr, SCREEN_LIBRARY);
 
+    /* Text column, every box kept clear of the visualiser's bars (geometry in ui_viz.h; y from the centre):
+     *   heading   y -134..-118  in the bar-free top gap: 111 px of text, the gap is 114 px wide at y -118
+     *   (hint)    y  -86..-70   ui_viz's cover-mode hint
+     *   position  y  -62..-46   inside the disc
+     *   title     y  -40..-8    inside the disc, two lines, 174 px wide
+     *   status    y    0..16    inside the disc
+     *   buttons   y   42..90    reach into the bar ring: opaque, so the bars pass behind them (see control()) */
+    const int32_t line = lv_font_get_line_height(&lv_font_montserrat_14);   /* 16 px, the default label font */
     lv_obj_t *heading = lv_label_create(scr);
     lv_label_set_text(heading, LV_SYMBOL_AUDIO "  Now Playing");
-    lv_obj_align(heading, LV_ALIGN_CENTER, 0, -100);
+    lv_obj_align(heading, LV_ALIGN_CENTER, 0, -126);
 
     player_view_t *view = lv_malloc(sizeof(*view));
     if (!view) return scr;
@@ -254,20 +267,24 @@ lv_obj_t *ui_player_create(void)
     lv_obj_move_to_index(ui_viz_create(scr, mode_cb, view), 1);
 
     view->position = lv_label_create(scr);
+    lv_obj_set_width(view->position, ui_viz_text_width(-54 - line / 2, -54 + line / 2));
+    lv_obj_set_style_text_align(view->position, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_color(view->position, THEME_DIM, 0);
     lv_label_set_text(view->position, "");
-    lv_obj_align(view->position, LV_ALIGN_CENTER, 0, -72);
+    lv_obj_align(view->position, LV_ALIGN_CENTER, 0, -54);
 
-    /* Long names are cut with "..." to stay inside the round screen */
+    /* Up to two lines, cut with "..." after that. The fixed height is what makes the dots work (with an
+     * automatic height a long name would wrap on and run into the status line). Static rather than a
+     * scrolling line, so a paused track does not keep the display busy. */
     view->title = lv_label_create(scr);
-    lv_obj_set_width(view->title, 230);
+    lv_obj_set_size(view->title, ui_viz_text_width(-40, -40 + 2 * line), 2 * line);
     lv_obj_set_style_text_align(view->title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(view->title, LV_LABEL_LONG_DOT);
-    lv_obj_align(view->title, LV_ALIGN_CENTER, 0, -40);
+    lv_label_set_long_mode(view->title, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_align(view->title, LV_ALIGN_CENTER, 0, -40 + line);
     refresh_title(view);
 
     view->status = lv_label_create(scr);
-    lv_obj_align(view->status, LV_ALIGN_CENTER, 0, 7);
+    lv_obj_align(view->status, LV_ALIGN_CENTER, 0, line / 2);
 
     /* Four buttons in a row; the row (x -124..124) fits inside the circle at this height */
     view->previous = control(scr, LV_SYMBOL_PREV, -96, previous_cb, view);

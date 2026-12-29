@@ -101,10 +101,16 @@ static void release_art(player_view_t *view)
     view->art = NULL;
 }
 
-/* The cover is shown only if the track has one and the cover (not the visualiser) is chosen */
+/* The cover is shown only if the track has one and the cover (not the visualiser) is chosen.
+ * The control buttons are filled black only while the bars show (they sit on the bass bars, see control());
+ * over the cover they stay ghost buttons. */
 static void show_background(player_view_t *view)
 {
     lv_obj_set_hidden(view->background, !(view->art && ui_viz_show_art()));
+    lv_opa_t fill = ui_viz_show_art() ? LV_OPA_TRANSP : LV_OPA_COVER;
+    lv_obj_t *buttons[] = {view->previous, view->toggle, view->stop, view->next};
+    for (unsigned i = 0; i < sizeof(buttons) / sizeof(buttons[0]); i++)
+        if (buttons[i]) lv_obj_set_style_bg_opa(buttons[i], fill, 0);
 }
 
 /* Visualiser tapped: cover <-> visualiser */
@@ -211,14 +217,16 @@ static void deleted_cb(lv_event_t *event)
 
 /* Creates one round control button with a symbol, centred x pixels from the middle of the row.
  * The row is too wide for the disc at this height, so the outer buttons sit on the bass bars (r 108..160 at
- * about 120 degrees). A black fill instead of the usual ghost button keeps the bars from showing through
- * the symbol: they pass behind the button. */
+ * about 120 degrees). While the bars show, a black fill (set in show_background()) keeps them from showing
+ * through the symbol: they pass behind the button. The theme's disabled look (a 50 % grey recolour of the
+ * whole button) would turn that fill grey, so disabled buttons just get a dim symbol instead. */
 static lv_obj_t *control(lv_obj_t *scr, const char *symbol, int x, lv_event_cb_t cb, player_view_t *view)
 {
     lv_obj_t *button = lv_button_create(scr);
     theme_button(button);
     lv_obj_set_style_bg_color(button, THEME_BG, 0);
-    lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+    lv_obj_set_style_recolor_opa(button, LV_OPA_TRANSP, LV_STATE_DISABLED);
+    lv_obj_set_style_text_color(button, THEME_DIM, LV_STATE_DISABLED);
     lv_obj_set_size(button, 56, 48);
     lv_obj_set_style_radius(button, LV_RADIUS_CIRCLE, 0);
     lv_obj_align(button, LV_ALIGN_CENTER, x, 66);
@@ -291,6 +299,7 @@ lv_obj_t *ui_player_create(void)
     view->toggle = control(scr, LV_SYMBOL_PLAY, -32, toggle_cb, view);
     view->stop = control(scr, LV_SYMBOL_STOP, 32, stop_cb, view);
     view->next = control(scr, LV_SYMBOL_NEXT, 96, next_cb, view);
+    show_background(view);   /* button fill for the current mode */
 
     view->timer = lv_timer_create(refresh, 150, view);
     lv_obj_add_event_cb(scr, deleted_cb, LV_EVENT_DELETE, view);

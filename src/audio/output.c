@@ -2,7 +2,8 @@
  *
  * Only the audio task calls in here, so the state below needs no lock (on_bt is atomic because the UI and
  * the Bluetooth module read it). The I2S channel and its DMA buffers (internal RAM) are allocated once at
- * boot, before Bluetooth starts; the resampler output buffer is PSRAM. */
+ * boot, before Bluetooth starts; the resampler output buffer is PSRAM. Every chunk is also offered to the
+ * spectrum visualiser (viz.h) before the volume is applied; that call never waits. */
 #include <stdatomic.h>
 #include <string.h>
 #include "driver/gpio.h"
@@ -15,6 +16,7 @@
 #include "output.h"
 #include "pcm.h"
 #include "pins.h"
+#include "viz.h"
 
 #define DMA_COUNT      6            /* I2S DMA descriptors ... */
 #define DMA_FRAMES     240          /* ... of this many stereo frames each (~33 ms of buffering at 44.1 kHz) */
@@ -180,6 +182,11 @@ esp_err_t output_write(int16_t *pcm, size_t frames)
 {
     esp_err_t err = set_route(wanted_route());
     if (err != ESP_OK) return err;
+    /* Visualiser feed, at unity gain so the bars do not follow the knob. The delay is what is still queued
+     * ahead of this chunk: the DAC's DMA ring, or the Bluetooth buffer (bytes at 44.1 kHz, scaled to `rate`). */
+    size_t queued = route == ROUTE_BT ? bt_audio_queued() / (2 * sizeof(int16_t)) * rate / BT_SAMPLE_RATE
+                                      : DMA_COUNT * DMA_FRAMES;
+    viz_tap(pcm, frames, rate, queued);
     /* The gain is the volume squared (0..10000), a rough match for how loudness is perceived. A sink with
      * absolute volume gets full scale and sets its own level from what bt.c sends it. */
     if (route != ROUTE_BT || !bt_volume_absolute()) pcm_apply_gain(pcm, frames * 2, audio_volume() * audio_volume());

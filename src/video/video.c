@@ -1,6 +1,7 @@
 /* Video playback engine. See video.h.
  *
- * Data flow:  SD file --(reader: raw MJPEG scanner or AVI chunk walker)--> in_buf (one compressed JPEG)
+ * Data flow:  SD file --(reader: raw MJPEG scanner, AVI chunk walker or MP4 sample iterator)-->
+ *             in_buf (one compressed JPEG)
  *             --(hardware JPEG decoder, 2D-DMA)--> out_buf[0|1] (RGB565) --(video_take_frame)--> UI
  *
  * Buffer hand-over between the player task and the UI (LVGL) thread uses two indexes under a spinlock:
@@ -13,6 +14,8 @@
 #include <string.h>
 #include <strings.h>
 #include <inttypes.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -21,6 +24,7 @@
 #include "esp_heap_caps.h"
 #include "driver/jpeg_decode.h"
 #include "video.h"
+#include "mp4.h"
 #include "power.h"
 
 #define TAG "video"
@@ -36,7 +40,7 @@
 #define MIN_FPS 1
 #define MAX_FPS 60
 
-typedef enum { FMT_MJPEG, FMT_AVI } container_t;
+typedef enum { FMT_MJPEG, FMT_AVI, FMT_MP4 } container_t;
 
 /* ---- shared state (task <-> API callers), guarded by lock ---- */
 static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;
@@ -51,7 +55,9 @@ static int pending = -1;
 static jpeg_decoder_handle_t decoder;   /* hardware engine: created once and kept */
 static FILE *fp;
 static container_t fmt;
-static uint32_t frame_us;               /* frame period in microseconds */
+static uint32_t frame_us;               /* frame period in microseconds (MP4: the average) */
+static uint32_t cur_us;                 /* how long the picture just read stays on screen */
+static char err_text[200];              /* video_error_text(); written by video_open() only */
 
 static uint8_t *in_buf;                 /* one compressed picture, DMA-readable */
 static size_t in_cap;
@@ -61,6 +67,9 @@ static size_t s_len, s_pos;             /* bytes in the window / scan position *
 static bool s_eof;
 
 static long movi_end;                   /* AVI: file offset where the 'movi' list (the frames) ends */
+
+static mp4_file_t mp4;                  /* MP4: tracks found in 'moov' (mp4.io reads through fp) */
+static mp4_iter_t mp4_it;               /* MP4: video sample iterator; its table windows are in PSRAM */
 
 static uint8_t *out_buf[2];             /* decoded pictures (RGB565), DMA-writable */
 static size_t out_cap;                  /* allocated size of each */
@@ -86,7 +95,13 @@ static bool has_ext(const char *name, const char *ext)
 
 bool video_is_supported(const char *name)
 {
-    return has_ext(name, "avi") || has_ext(name, "mjpeg") || has_ext(name, "mjpg");
+    return has_ext(name, "avi") || has_ext(name, "mjpeg") || has_ext(name, "mjpg") || has_ext(name, "mp4") ||
+           has_ext(name, "mov") || has_ext(name, "m4v");
+}
+
+const char *video_error_text(void)
+{
+    return err_text[0] ? err_text : NULL;
 }
 
 static void set_state(video_state_t s)
@@ -100,6 +115,7 @@ static void set_state(video_state_t s)
 /* Frees everything allocated for one playback (the decoder engine itself is kept for the next one). */
 static void free_buffers(void)
 {
+    mp4_iter_free(&mp4_it);
     if (fp) fclose(fp);
     fp = NULL;
     free(in_buf);
@@ -231,6 +247,87 @@ static int avi_next(size_t *len)
     return 0;
 }
 
+/* ------------------------------------------------------------------ MP4 / MOV reader */
+
+/* mp4_io_t read callback over fp. Offsets are 64-bit in the file format; if this C library's off_t is only
+ * 32-bit, data beyond 2 GB cannot be reached: the read fails (playback stops with an error) instead of the
+ * offset wrapping around to the wrong place. */
+static int mp4_read_at(void *ctx, uint64_t off, void *buf, size_t len)
+{
+    if (sizeof(off_t) < 8 && off + len > (uint64_t)INT32_MAX) return -1;
+    if (fseeko(fp, (off_t)off, SEEK_SET)) return -1;
+    return fread(buf, 1, len, fp) == len ? 0 : -1;
+}
+
+/* Fills err_text for a file mp4_open() refused, naming the codec when that is the reason */
+static void mp4_explain(mp4_err_t e)
+{
+    if (e == MP4_ERR_CODEC) {
+        snprintf(err_text, sizeof(err_text), "MP4 with %s isn't supported - convert to MJPEG:\n" VIDEO_CONVERT_CMD,
+                 mp4.video.codec_name);
+    } else if (e == MP4_ERR_FRAGMENTED || e == MP4_ERR_NO_VIDEO) {
+        snprintf(err_text, sizeof(err_text), "Cannot play: %s.\nConvert it to MJPEG:\n" VIDEO_CONVERT_CMD,
+                 mp4_err_str(e));
+    }
+}
+
+/* Parses the index ('moov') and prepares the video sample iterator. The frame period shown by video_fps()
+ * is the track's average; pacing uses each sample's own duration (mp4_next sets cur_us). */
+static esp_err_t mp4_open_file(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) return ESP_ERR_NOT_FOUND;
+    /* This C library's off_t is 32-bit, so FAT files of 2-4 GB show a negative size and cannot be seeked
+     * past 2 GB. Refuse them up front with a clear message rather than failing somewhere in the middle. */
+    if (st.st_size < 0 || (sizeof(off_t) < 8 && (uint64_t)st.st_size > INT32_MAX)) {
+        snprintf(err_text, sizeof(err_text), "Video files over 2 GB can't be played.\nSplit or re-encode it:\n"
+                 VIDEO_CONVERT_CMD);
+        ESP_LOGE(TAG, "MP4 larger than 2 GB");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    mp4_io_t io = {.read_at = mp4_read_at, .ctx = NULL, .size = (uint64_t)st.st_size};
+    mp4_err_t e = mp4_open(&mp4, &io);
+    if (e != MP4_OK) {
+        ESP_LOGE(TAG, "MP4: %s%s%s", mp4_err_str(e), e == MP4_ERR_CODEC ? ": " : "",
+                 e == MP4_ERR_CODEC ? mp4.video.codec_name : "");
+        mp4_explain(e);
+        return e == MP4_ERR_NO_MEM ? ESP_ERR_NO_MEM : e == MP4_ERR_CODEC ? ESP_ERR_NOT_SUPPORTED
+                                                                          : ESP_ERR_INVALID_RESPONSE;
+    }
+    const mp4_track_t *v = &mp4.video;
+    if (v->sample_count && v->duration) {
+        frame_us = (uint32_t)(v->duration * 1000000 / v->timescale / v->sample_count);
+    }
+    ESP_LOGI(TAG, "MP4: %s '%s' %ux%u, %" PRIu32 " frames%s", v->codec_name, v->fourcc, v->width, v->height,
+             v->sample_count, v->co64 ? ", 64-bit offsets" : "");
+    if (mp4.audio.present) {
+        ESP_LOGI(TAG, "MP4 audio track (not played yet): %s, %" PRIu32 " Hz, %u ch", mp4.audio.codec_name,
+                 mp4.audio.sample_rate, mp4.audio.channels);
+    }
+    return mp4_iter_init(&mp4_it, &mp4.io, v) == MP4_OK ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+/* Reads the next video sample into in_buf. Same contract as avi_next(): 1 with *len (0 = keep showing the
+ * previous picture, also used for a picture too large for in_buf so the timing stays right), 0 at the end,
+ * -1 on a read error. */
+static int mp4_next(size_t *len)
+{
+    mp4_sample_t s;
+    int r = mp4_iter_next(&mp4_it, &s);
+    if (r <= 0) return r;
+    uint64_t us = (uint64_t)s.duration * 1000000 / mp4.video.timescale;
+    cur_us = us ? (us > 1000000 / MIN_FPS ? 1000000 / MIN_FPS : (uint32_t)us) : frame_us;
+    *len = 0;
+    if (s.size == 0) return 1;
+    if (s.size > in_cap) {
+        ESP_LOGW(TAG, "picture of %" PRIu32 " bytes is too large, skipped", s.size);
+        return 1;
+    }
+    if (mp4_read_at(NULL, s.offset, in_buf, s.size)) return -1;
+    *len = s.size;
+    return 1;
+}
+
 /* ------------------------------------------------------------------ decoding */
 
 /* Decodes in_buf (len bytes) into out_buf[dst]. The output buffers are allocated on the first picture, sized
@@ -316,7 +413,8 @@ static void player_task(void *arg)
         }
 
         size_t len = 0;
-        int r = fmt == FMT_AVI ? avi_next(&len) : mjpeg_next(&len);
+        cur_us = frame_us;                   /* MP4 samples carry their own duration: mp4_next() sets it */
+        int r = fmt == FMT_AVI ? avi_next(&len) : fmt == FMT_MP4 ? mp4_next(&len) : mjpeg_next(&len);
         if (r <= 0) {
             set_state(r == 0 ? VIDEO_ENDED : VIDEO_ERROR);
             break;
@@ -327,13 +425,13 @@ static void player_task(void *arg)
          * would never end, so after a few skips one picture is shown and the schedule restarts from now. */
         int64_t now = esp_timer_get_time();
         if (len == 0) {
-            due += frame_us;
+            due += cur_us;
             continue;
         }
         if (now > due + frame_us) {
             if (++drop_run < MAX_DROP_RUN) {
                 dropped++;
-                due += frame_us;
+                due += cur_us;
                 continue;
             }
             due = now;
@@ -350,7 +448,7 @@ static void player_task(void *arg)
                 set_state(VIDEO_ERROR);
                 break;
             }
-            due += frame_us;
+            due += cur_us;
             continue;
         }
 
@@ -360,7 +458,7 @@ static void player_task(void *arg)
         portENTER_CRITICAL(&lock);
         pending = dst;
         portEXIT_CRITICAL(&lock);
-        due += frame_us;
+        due += cur_us;
         shown_frames++;
     }
     ESP_LOGI(TAG, "stopped: %u frames shown, %u dropped", shown_frames, dropped);
@@ -373,6 +471,7 @@ static void player_task(void *arg)
 esp_err_t video_open(const char *path)
 {
     video_close();
+    err_text[0] = 0;
     if (!exited) exited = xSemaphoreCreateBinary();
     if (!decoder) {
         jpeg_decode_engine_cfg_t ec = {.timeout_ms = DECODE_TIMEOUT_MS};
@@ -390,7 +489,7 @@ esp_err_t video_open(const char *path)
     }
     setvbuf(fp, NULL, _IOFBF, 16 * 1024);    /* fewer, larger SD transfers for the small header reads */
 
-    fmt = has_ext(path, "avi") ? FMT_AVI : FMT_MJPEG;
+    fmt = has_ext(path, "avi") ? FMT_AVI : has_ext(path, "mjpeg") || has_ext(path, "mjpg") ? FMT_MJPEG : FMT_MP4;
     frame_us = 1000000 / VIDEO_DEFAULT_FPS;
     s_len = s_pos = 0;
     s_eof = false;
@@ -398,6 +497,8 @@ esp_err_t video_open(const char *path)
     if (fmt == FMT_AVI) {
         err = avi_open();
         if (err != ESP_OK) ESP_LOGE(TAG, "not a playable AVI: %s", esp_err_to_name(err));
+    } else if (fmt == FMT_MP4) {
+        err = mp4_open_file(path);
     } else {
         sbuf = heap_caps_malloc(STREAM_BUF_BYTES, MALLOC_CAP_SPIRAM);
         if (!sbuf) err = ESP_ERR_NO_MEM;

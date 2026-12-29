@@ -7,7 +7,10 @@
  * invalidates only the sectors whose bars changed (at most 16 small rectangles, below LVGL's 32-area limit,
  * beyond which it would redraw the whole screen), and the draw event skips bars outside the area being
  * redrawn. The display refresh time is logged every 5 s while the visualiser runs, next to the analysis
- * time, so the cost per frame can be read from the serial log ("viz: ..." lines). */
+ * time, so the cost per frame can be read from the serial log ("viz: ..." lines).
+ *
+ * The cover-mode hint is a label child of the object (LVGL deletes it, and its fade animation, with the
+ * object). The geometry constants the screens lay out against live in ui_viz.h. */
 #include <math.h>
 #include "audio.h"
 #include "esp_heap_caps.h"
@@ -28,17 +31,20 @@
 #define LINGER_MS    1500    /* keep analysing this long after playback stops, so the bars fall smoothly */
 #define LOG_MS       5000    /* diagnostic log period while running */
 #define SIZE         360     /* the object covers the whole round screen */
-#define R_DISC       100     /* centre disc radius; taps inside it toggle the mode */
-#define R_IN         108     /* bar base radius */
+#define R_DISC       UI_VIZ_R_DISC   /* centre disc radius; taps inside it toggle the mode */
+#define R_IN         UI_VIZ_R_IN     /* bar base radius */
 #define BAR_MAX      48      /* longest bar: ends at r 156, inside the radio buffer arc (r 164) */
 #define BAR_W        4       /* bar thickness; bars are ~7.5 px apart at R_IN */
 #define PEAK_GAP     2       /* gap between a bar and its peak marker */
 #define PEAK_LEN     2
 #define R_OUT        (R_IN + BAR_MAX + PEAK_GAP + PEAK_LEN)
+_Static_assert(R_OUT == UI_VIZ_R_OUT, "keep UI_VIZ_R_OUT in ui_viz.h in step with the bar geometry");
 /* Each side spans these angles, in degrees clockwise from 12 o'clock: the gaps leave the status icons (top)
  * and the Back button (bottom) clear */
-#define ANGLE_TOP    28.0f
-#define ANGLE_BOTTOM 152.0f
+#define ANGLE_TOP    ((float)UI_VIZ_ANGLE_TOP)
+#define ANGLE_BOTTOM (180.0f - ANGLE_TOP)
+#define HINT_SHOW_MS 3000    /* cover-mode hint: fully visible this long, then ... */
+#define HINT_FADE_MS 600     /* ... fades out over this */
 #define PER_SECTOR   4
 #define SECTORS      (BANDS / PER_SECTOR)
 
@@ -51,6 +57,7 @@ static const char *TAG = "viz";
 
 typedef struct {
     lv_obj_t *obj;
+    lv_obj_t *hint;                /* "Tap for visualiser" label, a child of obj; NULL if it could not be made */
     lv_timer_t *timer;
     ui_viz_mode_cb_t on_mode;
     void *user;
@@ -114,6 +121,32 @@ static bool make_geometry(void)
 bool ui_viz_show_art(void)
 {
     return settings_get()->show_art != 0;
+}
+
+int32_t ui_viz_text_width(int32_t y1, int32_t y2)
+{
+    int32_t e = LV_MAX(LV_ABS(y1), LV_ABS(y2));
+    if (e >= UI_VIZ_TEXT_R) return 0;
+    return 2 * (int32_t)sqrtf((float)(UI_VIZ_TEXT_R * UI_VIZ_TEXT_R - e * e));
+}
+
+int32_t ui_viz_gap_width(int32_t y)
+{
+    return 2 * (int32_t)(LV_ABS(y) * tanf((UI_VIZ_ANGLE_TOP - 2) * (float)M_PI / 180.0f));
+}
+
+/* Cover mode: show the hint at full strength, then fade it out. Visualiser mode: hide it at once (the bars
+ * are back, which says enough). The fade animates the label's own opacity, so it is restarted from scratch. */
+static void update_hint(viz_view_t *view)
+{
+    if (!view->hint) return;
+    lv_anim_delete(view->hint, NULL);
+    if (ui_viz_show_art()) {
+        lv_obj_set_style_opa(view->hint, LV_OPA_COVER, 0);
+        lv_obj_fade_out(view->hint, HINT_FADE_MS, HINT_SHOW_MS);
+    } else {
+        lv_obj_set_style_opa(view->hint, LV_OPA_TRANSP, 0);
+    }
 }
 
 /* Screen coordinates of the centre */
@@ -313,6 +346,7 @@ static void click_cb(lv_event_t *e)
     bool show_art = !ui_viz_show_art();
     settings_set_show_art(show_art);
     lv_obj_invalidate(view->obj);
+    update_hint(view);
     if (view->on_mode) view->on_mode(show_art, view->user);
     tick_cb(view->timer);   /* start or stop the analysis right away */
 }
@@ -350,5 +384,16 @@ lv_obj_t *ui_viz_create(lv_obj_t *scr, ui_viz_mode_cb_t on_mode, void *user)
     lv_obj_add_event_cb(obj, click_cb, LV_EVENT_CLICKED, view);
     lv_obj_add_event_cb(obj, deleted_cb, LV_EVENT_DELETE, view);
     lv_display_add_event_cb(lv_obj_get_display(obj), refresh_cb, LV_EVENT_ALL, view);
+
+    /* Cover-mode hint, above the screen's own text column (both player screens keep y -86..-70 free for it).
+     * Only shown while the bars are off, so it may reach past the disc. Labels are not clickable, so taps go
+     * through to obj. */
+    view->hint = lv_label_create(obj);
+    if (view->hint) {
+        lv_obj_set_style_text_color(view->hint, THEME_DIM, 0);
+        lv_label_set_text(view->hint, "Tap for visualiser");
+        lv_obj_align(view->hint, LV_ALIGN_CENTER, 0, UI_VIZ_HINT_Y);
+        update_hint(view);
+    }
     return obj;
 }

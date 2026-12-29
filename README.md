@@ -27,7 +27,10 @@ the DAC also uses, so mic and DAC cannot run at the same time.
 
 - **UI**: LVGL 9 on the round display, touch and knob share one focus group; orange-on-black theme with
   border-only buttons (selected item filled orange with a black icon).
-- **Home menu**: radial ring of 9 entries (Library, Radio, Video, Photos, Clock, Timer, Wi-Fi, FTP, Settings).
+- **Home menu**: radial ring of 10 entries (Library, Radio, Video, Photos, Clock, Timer, Wi-Fi, FTP, Bluetooth,
+  Settings), each a cartoon outline icon in its own colour inside a matching ring; the highlighted entry gets a
+  thicker ring and a glow instead of a fill. Icon sources are `assets/icons/*.svg` (colours in `icons.tsv`);
+  `tools/gen_icons.py` renders them into `src/ui/icons/` (46 px RGB565A8 C arrays in flash).
 - **Settings**: brightness arc, power mode, screen-off timeout, free/total space of the SD card.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
 - **Power modes** (Settings, tap to cycle, saved): CPU speed scales with load and the chip light-sleeps when idle.

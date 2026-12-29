@@ -120,9 +120,9 @@ static int by_rssi(const void *a, const void *b)
 int net_scan(net_ap_t *out, int max)
 {
     /* Blocking scan; the result list is allocated by us from PSRAM-friendly heap and freed below */
-    power_activity(POWER_ACT_NET, true);   /* keep the CPU fast and awake for the few seconds the scan takes */
+    power_activity(POWER_ACT_SCAN, true);   /* keep the CPU fast and awake for the few seconds the scan takes */
     esp_err_t scan_err = esp_wifi_scan_start(NULL, true);
-    power_activity(POWER_ACT_NET, false);
+    power_activity(POWER_ACT_SCAN, false);  /* own flag: ending a scan no longer clears FTP's (it used to share one) */
     if (scan_err != ESP_OK) return 0;
     uint16_t n = 0;
     esp_wifi_scan_get_ap_num(&n);

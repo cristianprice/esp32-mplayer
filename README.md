@@ -40,7 +40,8 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   - Saver: 40-160 MHz (320 MHz during video and network transfers), light sleep allowed.
   - Performance: fixed 320 MHz, no light sleep.
 
-  Light sleep only happens with the screen off and nothing playing or transferring, and never while USB is
+  Light sleep only happens with the screen off, nothing playing, no FTP client connected and no Wi-Fi scan
+  running (an FTP server with no client does not keep the chip awake), and never while USB is
   connected (keeps the serial console and flashing working). Touch and knob wake the device. Per-core CPU load
   is logged every 30 s.
 - **Status bar**: Wi-Fi icon and battery level (percent from a LiPo discharge curve, smoothed; a charge icon on

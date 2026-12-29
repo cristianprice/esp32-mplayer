@@ -474,6 +474,10 @@ static void client_task(void *arg)
     strcpy(c.cwd, "/");
     /* Big transfer buffer in PSRAM: internal RAM is scarce and the buffer is not DMA-critical */
     c.buf = heap_caps_malloc(XFER_BUF, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    /* Full speed and no light sleep only while a client is connected: an idle server just waits in accept(),
+     * and Wi-Fi keeps the connection (and wakes the chip for a new client) in light sleep too. Reference
+     * counted, so sessions ending in any order and Wi-Fi scans cannot clear another session's hold. */
+    power_activity_hold(POWER_ACT_FTP, true);
     struct timeval tv = {.tv_sec = 1};   /* recv wakes up every second so we can notice a server stop */
     setsockopt(c.ctrl, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
@@ -488,6 +492,7 @@ static void client_task(void *arg)
     close_pasv(&c);
     close(c.ctrl);
     heap_caps_free(c.buf);
+    power_activity_hold(POWER_ACT_FTP, false);
     atomic_fetch_sub(&n_clients, 1);
     vTaskDelete(NULL);
 }
@@ -535,11 +540,9 @@ esp_err_t ftp_start(void)
     }
     listen_fd = fd;
     running = true;
-    power_activity(POWER_ACT_NET, true);   /* transfers need full speed and a CPU that answers packets promptly */
     if (xTaskCreate(listener, "ftp_listen", 4096, NULL, TASK_PRIO, &listener_task) != pdPASS) {
         running = false;
         listener_task = NULL;
-        power_activity(POWER_ACT_NET, false);
         close(fd);
         listen_fd = -1;
         return ESP_ERR_NO_MEM;
@@ -551,7 +554,6 @@ esp_err_t ftp_start(void)
 void ftp_stop(void)
 {
     if (!running) return;
-    power_activity(POWER_ACT_NET, false);
     running = false;   /* the listener and client tasks notice within about a second and clean up */
     ESP_LOGI(TAG, "FTP server stopping");
 }

@@ -32,6 +32,7 @@ static const char *const NAMES[POWER_MODE_COUNT] = {"Auto", "Saver", "Performanc
 static SemaphoreHandle_t mtx;         /* serialises apply(); created in power_init() */
 static power_mode_t mode;
 static uint32_t act_mask;             /* bit per power_activity_t */
+static uint16_t holds[POWER_ACT_COUNT];   /* holders per activity for power_activity_hold(); guarded by mtx */
 static bool started;                  /* power_init() done: before that, activities are only recorded */
 
 #if CONFIG_PM_ENABLE
@@ -43,7 +44,7 @@ static esp_pm_config_t applied;           /* last configuration given to esp_pm_
 static void apply(void)
 {
     const mode_cfg_t *m = &MODES[mode];
-    bool boost = act_mask & ((1u << POWER_ACT_VIDEO) | (1u << POWER_ACT_NET));
+    bool boost = act_mask & ((1u << POWER_ACT_VIDEO) | (1u << POWER_ACT_SCAN) | (1u << POWER_ACT_FTP));
     esp_pm_config_t cfg = {
         .max_freq_mhz = boost ? m->boost_mhz : m->max_mhz,
         .min_freq_mhz = m->min_mhz,
@@ -164,6 +165,24 @@ void power_activity(power_activity_t act, bool active)
     xSemaphoreTake(mtx, portMAX_DELAY);
     uint32_t before = act_mask;
     act_mask = active ? act_mask | bit : act_mask & ~bit;
+    if (started && act_mask != before) apply();
+    xSemaphoreGive(mtx);
+}
+
+void power_activity_hold(power_activity_t act, bool hold)
+{
+    if (act >= POWER_ACT_COUNT) return;
+    if (!mtx) {   /* before power_init(): no other task can race us yet */
+        if (hold) holds[act]++;
+        else if (holds[act]) holds[act]--;
+        act_mask = holds[act] ? act_mask | (1u << act) : act_mask & ~(1u << act);
+        return;
+    }
+    xSemaphoreTake(mtx, portMAX_DELAY);
+    if (hold) holds[act]++;
+    else if (holds[act]) holds[act]--;   /* an unmatched release is ignored rather than wrapping around */
+    uint32_t before = act_mask;
+    act_mask = holds[act] ? act_mask | (1u << act) : act_mask & ~(1u << act);
     if (started && act_mask != before) apply();
     xSemaphoreGive(mtx);
 }

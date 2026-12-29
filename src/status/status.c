@@ -166,7 +166,7 @@ void status_on_bluetooth_tap(void (*handler)(void))
     bt_tap_handler = handler;
 }
 
-/* Shows the Bluetooth icon only while a phone is connected */
+/* Shows the Bluetooth icon only while headphones or a speaker are connected */
 static void refresh_bluetooth(void)
 {
     if (bt_connected) lv_obj_remove_flag(bt_icon, LV_OBJ_FLAG_HIDDEN);

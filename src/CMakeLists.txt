@@ -24,6 +24,7 @@ set(srcs
     ui/ui_player.c          # now-playing controls
     clock/clock.c           # time zone + SNTP
     ui/ui_photos.c          # photo frame screen
+    image/image_decode.c    # PNG/BMP decoding to RGB565
     video/video.c           # MJPEG/AVI playback (hardware JPEG decoder)
     ui/ui_video.c           # video list + player screens
     ui/ui_clock.c           # clock screen
@@ -48,7 +49,7 @@ list(APPEND srcs ${icon_srcs})
 # REQUIRES lists the ESP-IDF components these files use; managed components (LVGL, LCD/touch drivers)
 # come from idf_component.yml.
 idf_component_register(SRCS ${srcs}
-                       INCLUDE_DIRS . bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer video radio bt
+                       INCLUDE_DIRS . image bus diag display touch haptics storage input ui settings power status net ftp library clock audio timer video radio bt
                        REQUIRES esp_timer esp_pm esp_http_client esp-tls mbedtls esp_driver_jpeg nvs_flash esp_driver_gpio esp_driver_ledc esp_driver_spi esp_driver_i2c esp_driver_i2s esp_adc esp_wifi esp_netif esp_event lwip esp_netif bt
                                 esp_driver_usb_serial_jtag
                                 esp_jpeg esp_driver_sdmmc esp_lcd esp_psram spi_flash fatfs sdmmc vfs)

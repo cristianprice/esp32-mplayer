@@ -11,6 +11,14 @@
 
 static const char *TAG = "sdcard";
 
+/* FatFs's lock table is what stops FTP (or anything else) from deleting/overwriting a file the player is
+ * reading. It must track at least max_files (8, below) plus open folders. sdkconfig.defaults sets it, but an
+ * sdkconfig generated before that change keeps the old 0, so fail the build loudly instead of shipping
+ * an unprotected card. */
+#if CONFIG_FATFS_FS_LOCK < 9
+#error "CONFIG_FATFS_FS_LOCK is too small: delete sdkconfig.esp32s31_lcd180 so it is regenerated from sdkconfig.defaults"
+#endif
+
 esp_err_t sdcard_init(void)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();

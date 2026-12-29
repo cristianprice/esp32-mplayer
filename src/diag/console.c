@@ -10,6 +10,7 @@
 #include "audio.h"
 #include "bt.h"
 #include "console.h"
+#include "power.h"
 #include "report.h"
 
 /* Set to 0 to leave the console out (the USB port then only carries the log) */
@@ -40,7 +41,7 @@ static void run(char *line)
     else arg = "";
     if (!strcmp(line, "help")) {
         ESP_LOGI(TAG, "bt on|off, scan, list, connect N|ADDR, disconnect, forget, status, play PATH, radio URL, "
-                      "stop, pause, resume, next, prev, vol N, alarm, ls DIR, mem");
+                      "stop, pause, resume, next, prev, vol N, alarm, ls DIR, power auto|saver|perf, mem");
     } else if (!strcmp(line, "bt")) {
         bt_set_mode(!strcmp(arg, "off") ? BT_MODE_OFF : BT_MODE_ON);
     } else if (!strcmp(line, "scan")) {
@@ -94,6 +95,10 @@ static void run(char *line)
         while (dir && (e = readdir(dir)) && n++ < 40) ESP_LOGI(TAG, "  %s%s", e->d_name, e->d_type == DT_DIR ? "/" : "");
         if (dir) closedir(dir);
         else ESP_LOGW(TAG, "cannot open %s", arg);
+    } else if (!strcmp(line, "power")) {
+        /* auto, saver or perf: same as tapping the power mode in Settings */
+        power_set_mode(!strcmp(arg, "perf") ? POWER_PERFORMANCE : !strcmp(arg, "saver") ? POWER_SAVER : POWER_AUTO);
+        ESP_LOGI(TAG, "power mode %s", power_mode_name(power_mode()));
     } else if (!strcmp(line, "mem")) {
         report_memory("console");
     } else if (line[0]) {

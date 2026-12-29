@@ -88,7 +88,8 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   strength); pairing needs no PIN (legacy devices get `0000`). The device is remembered and reconnected at
   boot and when the link is lost. **Disconnect** drops the link until you pick a device again or restart
   Bluetooth; **Forget** also drops the remembered device. The status bar shows a Bluetooth icon while
-  connected; tapping it opens the Bluetooth screen.
+  connected; tapping it opens the Bluetooth screen. While on, the Bluetooth stack holds about 54 KB of internal RAM;
+  turn it off when not needed.
 - **Haptics**: DRV2605L driver.
 
 ## Planned
@@ -107,7 +108,7 @@ another board on the same host is never flashed by mistake; change it there for 
 
 With the debug console on (`DIAG_CONSOLE` in `src/diag/console.c`), commands typed into the serial monitor
 drive the player and Bluetooth without the screen: `help`, `bt on`, `scan`, `list`, `connect N`, `disconnect`,
-`forget`, `play /sdcard/music/song.mp3`, `radio URL`, `vol 30`, `alarm`, `ls DIR`, `mem`. `BT_DIAG` in
+`forget`, `play /sdcard/music/song.mp3`, `radio URL`, `vol 30`, `alarm`, `ls DIR`, `power auto|saver|perf`, `mem`. `BT_DIAG` in
 `src/bt/bt.c` logs the Bluetooth state changes and, every 5 s while connected, the audio counters.
 
 Host tests for the platform-independent audio code:

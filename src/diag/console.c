@@ -4,12 +4,15 @@
 #include <string.h>
 #include <dirent.h>
 #include "driver/usb_serial_jtag.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "audio.h"
 #include "bt.h"
 #include "console.h"
+#include "ftp_server.h"
 #include "power.h"
 #include "report.h"
 
@@ -41,7 +44,7 @@ static void run(char *line)
     else arg = "";
     if (!strcmp(line, "help")) {
         ESP_LOGI(TAG, "bt on|off, scan, list, connect N|ADDR, disconnect, forget, status, play PATH, radio URL, "
-                      "stop, pause, resume, next, prev, vol N, alarm, ls DIR, power auto|saver|perf, mem");
+                      "stop, pause, resume, next, prev, vol N, alarm, ls DIR, sdread PATH, ftp on|off, power auto|saver|perf, mem");
     } else if (!strcmp(line, "bt")) {
         bt_set_mode(!strcmp(arg, "off") ? BT_MODE_OFF : BT_MODE_ON);
     } else if (!strcmp(line, "scan")) {
@@ -95,6 +98,25 @@ static void run(char *line)
         while (dir && (e = readdir(dir)) && n++ < 40) ESP_LOGI(TAG, "  %s%s", e->d_name, e->d_type == DT_DIR ? "/" : "");
         if (dir) closedir(dir);
         else ESP_LOGW(TAG, "cannot open %s", arg);
+    } else if (!strcmp(line, "sdread")) {
+        /* Reads a whole file in 16 KB pieces (an SD card / DMA stress test) and reports the speed */
+        FILE *f = fopen(arg, "rb");
+        uint8_t *buf = heap_caps_malloc(16384, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (f && buf) {
+            int64_t t0 = esp_timer_get_time();
+            size_t total = 0, n;
+            while ((n = fread(buf, 1, 16384, f)) > 0) total += n;
+            int64_t us = esp_timer_get_time() - t0;
+            ESP_LOGI(TAG, "sdread: %u bytes in %lld ms%s", (unsigned)total, us / 1000, ferror(f) ? ", READ ERROR" : "");
+        } else {
+            ESP_LOGW(TAG, "sdread: cannot open %s", arg);
+        }
+        if (f) fclose(f);
+        heap_caps_free(buf);
+    } else if (!strcmp(line, "ftp")) {
+        /* Same as the FTP screen's switch: saved, and the server runs while Wi-Fi is connected */
+        ftp_set_enabled(strcmp(arg, "off") != 0);
+        ESP_LOGI(TAG, "ftp %s", ftp_enabled() ? "enabled" : "disabled");
     } else if (!strcmp(line, "power")) {
         /* auto, saver or perf: same as tapping the power mode in Settings */
         power_set_mode(!strcmp(arg, "perf") ? POWER_PERFORMANCE : !strcmp(arg, "saver") ? POWER_SAVER : POWER_AUTO);

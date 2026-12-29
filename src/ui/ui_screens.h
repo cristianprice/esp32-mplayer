@@ -50,6 +50,10 @@ lv_obj_t *ui_wifi_create(void);
 /* Password entry (text box + on-screen keyboard) for the network picked in ui_wifi_create(). */
 lv_obj_t *ui_wifi_pass_create(void);
 
+/* Wi-Fi setup from a phone: starts the captive portal, shows the network to join and the progress; leaving
+ * the screen (Cancel) stops the portal. */
+lv_obj_t *ui_portal_create(void);
+
 /* Timer: set a duration (rollers or presets), then a countdown with a shrinking rim arc, pause and cancel. */
 lv_obj_t *ui_timer_create(void);
 /* Starts the background watcher that raises the "Time's up" alert over any screen. Call once, LVGL lock held. */

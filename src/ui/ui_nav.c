@@ -26,6 +26,7 @@ static lv_obj_t *build(screen_id_t id)
     case SCREEN_PHOTO_VIEW: return ui_photo_view_create();
     case SCREEN_CLOCK:    return ui_clock_create();
     case SCREEN_TIMER:    return ui_timer_create();
+    case SCREEN_PORTAL:   return ui_portal_create();
     }
     return NULL;
 }

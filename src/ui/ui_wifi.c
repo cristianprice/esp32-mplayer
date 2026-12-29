@@ -1,4 +1,4 @@
-/* Wi-Fi screens: network list and password entry. See ui_screens.h. */
+/* Wi-Fi screens: network list (with the "Set up from phone" entry) and password entry. See ui_screens.h. */
 #include <stdio.h>
 #include <string.h>
 #include "esp_lvgl_port.h"
@@ -48,6 +48,11 @@ static void network_cb(lv_event_t *e)
     }
 }
 
+static void phone_setup_cb(lv_event_t *e)
+{
+    ui_nav_open(SCREEN_PORTAL);
+}
+
 /* Fills the list from aps[]. Caller holds the LVGL lock and has checked that 'list' exists. */
 static void populate(void)
 {
@@ -57,6 +62,11 @@ static void populate(void)
     style_item(r);
     lv_obj_add_event_cb(r, rescan_cb, LV_EVENT_CLICKED, NULL);
     lv_group_add_obj(g, r);
+    /* Captive portal: the phone joins the device's own network and types the password there */
+    lv_obj_t *p = lv_list_add_button(list, LV_SYMBOL_UPLOAD, "Set up from phone");
+    style_item(p);
+    lv_obj_add_event_cb(p, phone_setup_cb, LV_EVENT_CLICKED, NULL);
+    lv_group_add_obj(g, p);
     for (int i = 0; i < ap_count; i++) {
         /* lock symbol marks networks that need a password */
         lv_obj_t *b = lv_list_add_button(list, aps[i].secure ? LV_SYMBOL_EYE_CLOSE : LV_SYMBOL_WIFI, aps[i].ssid);

@@ -180,3 +180,13 @@ const char *net_ip(void)
 {
     return ip_now;
 }
+
+bool net_connecting(void)
+{
+    return connecting;
+}
+
+bool net_connected(void)
+{
+    return connected;
+}

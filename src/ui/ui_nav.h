@@ -17,7 +17,8 @@ typedef enum {
     SCREEN_VIDEO_PLAY,  /* full-screen video, opened from SCREEN_VIDEO or the Library */
     SCREEN_RADIO_PLAY,  /* the station chosen in SCREEN_RADIO: title, status, play/stop */
     SCREEN_BT,          /* Bluetooth on/off, scan for headphones/speakers, connect, disconnect, forget */
-    SCREEN_PORTAL       /* Wi-Fi setup from a phone (captive portal), opened from SCREEN_WIFI */
+    SCREEN_PORTAL,      /* Wi-Fi setup from a phone (captive portal), opened from SCREEN_WIFI */
+    SCREEN_USB_AUDIO    /* USB sound card: volume arc, mute, rate, connection state */
 } screen_id_t;
 
 /* Gives the navigator the shared knob/touch focus group. */

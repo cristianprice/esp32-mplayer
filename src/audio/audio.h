@@ -25,6 +25,13 @@ esp_err_t audio_play(const char *path);
 esp_err_t audio_play_stream(const char *url);
 /* True if the current (or last) track is a radio stream rather than a file. */
 bool audio_is_stream(void);
+/* Track name reported by audio_track() while USB audio plays. */
+#define AUDIO_USB_TRACK "USB audio"
+/* Plays the PC's USB audio stream (usbaudio/usb_audio.h) until the PC stops streaming; replaces whatever
+ * plays, like audio_play(). Called by usb_audio when the PC starts a stream. */
+esp_err_t audio_play_usb(void);
+/* True if the current (or last) track is the USB audio stream. */
+bool audio_is_usb(void);
 /* Stops playback; the current track is remembered so it can be played again. */
 void audio_stop(void);
 /* Skips to the next queued track; does nothing on the last one. */

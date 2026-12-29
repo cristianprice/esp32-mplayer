@@ -41,7 +41,8 @@ typedef struct {
 
 bool ui_player_has_track(void)
 {
-    return audio_track(NULL, 0) != 0 && !audio_is_stream();   /* radio has its own screen */
+    /* Radio and USB audio have their own screens */
+    return audio_track(NULL, 0) != 0 && !audio_is_stream() && !audio_is_usb();
 }
 
 esp_err_t ui_player_open(const char *path)

@@ -166,6 +166,7 @@ esp_err_t ui_init(void)
     status_init();     /* icons on the top layer, below the idle shield */
     idle_init(disp);   /* after the first screen so the wake-up shield sits on LVGL's top layer */
     init_volume_popup();
+    ui_usbaudio_watch_init();   /* opens the USB audio screen when the PC starts streaming */
     ui_timer_alert_init();   /* last: its overlay must sit above the other top-layer objects */
     lvgl_port_unlock();
     return ESP_OK;

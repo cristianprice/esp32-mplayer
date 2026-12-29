@@ -20,6 +20,7 @@
 #include "power.h"
 #include "bt.h"
 #include "console.h"
+#include "usb_audio.h"
 
 void app_main(void)
 {
@@ -47,6 +48,7 @@ void app_main(void)
     ui_init();                                          /* needs display, touch and knob to exist */
     net_init();                                         /* after the UI so the status icon can show Wi-Fi state */
     bt_init();                                          /* after audio + settings; starts Bluetooth if it was left on */
+    usb_audio_init();                                   /* after audio + settings; USB sound card if it was left on */
     console_start();                                    /* serial debug commands (DIAG_CONSOLE) */
     report_print_all();
 }

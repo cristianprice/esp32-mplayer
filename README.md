@@ -31,7 +31,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   Settings), each a cartoon outline icon in its own colour inside a matching ring; the highlighted entry gets a
   thicker ring and a glow instead of a fill. Icon sources are `assets/icons/*.svg` (colours in `icons.tsv`);
   `tools/gen_icons.py` renders them into `src/ui/icons/` (46 px RGB565A8 C arrays in flash).
-- **Settings**: brightness arc, power mode, screen-off timeout, free/total space of the SD card.
+- **Settings**: brightness arc, power mode, USB audio on/off, screen-off timeout, free/total space of the SD card.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
 - **Power modes** (Settings, tap to cycle, saved): CPU speed scales with load and the chip light-sleeps when idle.
   - Auto: 80-320 MHz, light sleep allowed.
@@ -135,11 +135,28 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   analysis (1024-point FFT, Hann window, 25 frames a second, own task at low priority, all buffers in PSRAM)
   only runs while the visualiser is on screen, the screen is on and audio plays. Every 5 s while it runs the log
   shows its cost: `viz: analysis N us avg, N us max (N frames); display refresh N us avg, N us max (N frames)`.
+- **USB audio** (USB sound card for a PC, USB Audio Class 2.0, no driver needed): with **USB: On** in Settings
+  and the USB-C cable plugged in **notch up**, the PC sees a speaker called "ESP32 Media Player" (16-bit stereo,
+  44.1 or 48 kHz). When the PC starts playing, the device stops what it was playing (the track is not resumed
+  afterwards) and opens the USB audio screen: volume arc, mute, sample rate, where the sound goes (speaker/DAC
+  or the Bluetooth headphones) and connection state. The PC's volume slider and mute set the device volume;
+  turning the knob while it plays changes the volume and the PC's slider should follow (a UAC2 interrupt
+  message, which Linux's driver handles; not yet tried on real hosts; a host that ignores it keeps its slider
+  where it was, and the device side works either way). The PC's and the device's clocks drift apart slowly;
+  a 170 ms PSRAM buffer with a gentle rate correction (at most 0.2 %, inaudible) absorbs it without clicks.
+  A video that is playing is closed as well (the USB screen replaces it). The other way round, opening a
+  video with sound stops the USB sound; the PC keeps streaming but is heard again only when it starts a new
+  stream. Media keys (play/pause/next on the PC) are not provided. Off by default: while on, the USB PHY stays
+  powered and light sleep is blocked; **USB: Off** disconnects from the PC at once (the USB task and its
+  buffer stay allocated until the next reboot). Flashing and the serial console use the other cable
+  orientation (notch down) and are not affected. Cost: about 34 KB flash and 2.8 KB static internal RAM
+  (TinyUSB state and endpoint buffers, also while off) plus, once enabled, a 6 KB task stack and the 32 KB
+  buffer, both in PSRAM. Details and PC test steps: [src/usbaudio/README.md](src/usbaudio/README.md).
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-Cover art from FLAC/M4A/OGG tags, USB audio, seeking in videos.
+Cover art from FLAC/M4A/OGG tags, seeking in videos.
 
 ## Build and flash
 
@@ -176,12 +193,13 @@ L=managed_components/lvgl__lvgl
 D="-fsanitize=address,undefined -DLV_CONF_SKIP -DLV_USE_LODEPNG=1 -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_ENCODER -I$L"
 cc $D -w -c $L/src/libs/lodepng/lodepng.c -o lodepng.o
 cc $D -Wall -Wextra -Werror -Isrc/image -Itests tests/image_decode_test.c src/image/image_decode.c lodepng.o && ./a.out
+cc -Wall -Wextra -Werror -Isrc/usbaudio tests/uac_core_test.c src/usbaudio/uac_core.c -lm && ./a.out   # USB audio drift FIFO
 ```
 
 ## Source layout
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
 `settings`, `power`, `status`, `net`, `portal` (Wi-Fi setup from a phone, see `src/portal/README.md`), `ftp`,
-`library`, `audio`, `radio`, `clock`, `bt`, `image` (PNG/BMP decoding), `video` (playback engine, MP4/MOV
-demuxer, AVI parser), `ui`, `diag`. The video sound track lives in `audio` (`av_audio.c`: ring, decoding on
-the audio task, audio clock; `avsync.c`: its pure maths).
+`library`, `audio`, `radio`, `clock`, `bt`, `usbaudio` (USB sound card, see `src/usbaudio/README.md`), `image`
+(PNG/BMP decoding), `video` (playback engine, MP4/MOV demuxer, AVI parser), `ui`, `diag`. The video sound track
+lives in `audio` (`av_audio.c`: ring, decoding on the audio task, audio clock; `avsync.c`: its pure maths).

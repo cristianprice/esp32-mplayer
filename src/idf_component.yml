@@ -6,3 +6,5 @@ dependencies:
   lvgl/lvgl: ^9.4.0
   espressif/esp_lvgl_port: ^2.9.0
   espressif/cjson: ^1.7.19
+  # USB device stack for the USB sound card (src/usbaudio); ESP32-S31 support needs 0.21.0~1 or later; ~6 is the version built and checked
+  espressif/tinyusb: "^0.21.0~6"

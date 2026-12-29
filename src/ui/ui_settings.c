@@ -1,4 +1,5 @@
-/* Settings screen: brightness (arc around the rim), power mode, screen-off timeout (roller) and SD card space.
+/* Settings screen: brightness (arc around the rim), power mode, USB sound card on/off, screen-off timeout
+ * (roller) and SD card space.
  * See ui_screens.h.
  *
  * Layout: inside the arc the items form one vertical stack. Only the top caption has a fixed position; every
@@ -13,6 +14,7 @@
 #include "idle.h"
 #include "sdcard.h"
 #include "power.h"
+#include "usb_audio.h"
 
 /* Roller entries and the matching timeout values in seconds (0 = never). Order must match the roller text. */
 static const uint16_t timeouts[] = {15, 30, 60, 300, 0};
@@ -50,6 +52,15 @@ static void power_cb(lv_event_t *e)
     power_mode_t m = (power_mode() + 1) % POWER_MODE_COUNT;
     power_set_mode(m);
     lv_label_set_text_fmt(lv_event_get_user_data(e), "Power: %s", power_mode_name(m));
+}
+
+/* USB button tapped: switch the USB sound card on or off (saved). On, the PC sees a speaker on the USB-OTG
+ * side of the cable (notch up); it costs some power, as the USB PHY stays on and light sleep is blocked. */
+static void usb_cb(lv_event_t *e)
+{
+    bool on = !usb_audio_enabled();
+    if (usb_audio_set_enabled(on) != ESP_OK) on = usb_audio_enabled();
+    lv_label_set_text(lv_event_get_user_data(e), on ? "USB: On" : "USB: Off");
 }
 
 /* Builds the "SD: 1.2 GB free of 3.7 GB" line; shows "No SD card" if the card is not mounted.
@@ -112,12 +123,24 @@ lv_obj_t *ui_settings_create(void)
     lv_label_set_text_fmt(pwr_label, "Power: %s", power_mode_name(power_mode()));
     lv_obj_center(pwr_label);
     lv_obj_add_event_cb(pwr, power_cb, LV_EVENT_CLICKED, pwr_label);
-    lv_obj_align_to(pwr, bright_label, LV_ALIGN_OUT_BOTTOM_MID, 0, 4);
+    /* Power and USB share one row, centred together: 150 + 6 + 96 px, so Power sits 51 px left of centre */
+    lv_obj_align_to(pwr, bright_label, LV_ALIGN_OUT_BOTTOM_MID, -51, 4);
+
+    /* USB sound card on/off (usb_audio.h). Touch-only, like Power. */
+    lv_obj_t *usb = lv_button_create(scr);
+    lv_obj_set_size(usb, 96, 32);
+    lv_obj_set_style_radius(usb, LV_RADIUS_CIRCLE, 0);
+    theme_button(usb);
+    lv_obj_t *usb_label = lv_label_create(usb);
+    lv_label_set_text(usb_label, usb_audio_enabled() ? "USB: On" : "USB: Off");
+    lv_obj_center(usb_label);
+    lv_obj_add_event_cb(usb, usb_cb, LV_EVENT_CLICKED, usb_label);
+    lv_obj_align_to(usb, pwr, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
 
     lv_obj_t *cap2 = lv_label_create(scr);
     lv_obj_set_style_text_color(cap2, THEME_DIM, 0);
     lv_label_set_text(cap2, "Screen off after");
-    lv_obj_align_to(cap2, pwr, LV_ALIGN_OUT_BOTTOM_MID, 0, 8);
+    lv_obj_align_to(cap2, pwr, LV_ALIGN_OUT_BOTTOM_MID, 51, 8);   /* back to the centre line */
 
     /* Roller inside the arc. Tap it to give it the knob focus. */
     lv_obj_t *roller = lv_roller_create(scr);

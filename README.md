@@ -126,11 +126,20 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   Bluetooth; **Forget** also drops the remembered device. The status bar shows a Bluetooth icon while
   connected; tapping it opens the Bluetooth screen. While on, the Bluetooth stack holds about 54 KB of internal RAM;
   turn it off when not needed.
+- **Spectrum visualiser**: Now Playing and the radio player show 32 log-spaced frequency bands (40 Hz-16 kHz)
+  as radial bars around a centre disc, mirrored left and right with bass at the bottom, each with a falling
+  peak marker, in red-orange to amber. It analyses the decoded audio (not the microphone) on its way to the
+  output, so it works for files, radio and the alarm, on the DAC and on Bluetooth, and does not follow the
+  volume knob; the bars are delayed by what is still queued in the DAC or Bluetooth buffer so they match what is
+  heard. Tap the centre disc to switch between the visualiser and the dimmed cover art; the choice is saved. The
+  analysis (1024-point FFT, Hann window, 25 frames a second, own task at low priority, all buffers in PSRAM)
+  only runs while the visualiser is on screen, the screen is on and audio plays. Every 5 s while it runs the log
+  shows its cost: `viz: analysis N us avg, N us max (N frames); display refresh N us avg, N us max (N frames)`.
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-Cover art from FLAC/M4A/OGG tags, spectrum visualiser, USB audio, seeking in videos.
+Cover art from FLAC/M4A/OGG tags, USB audio, seeking in videos.
 
 ## Build and flash
 
@@ -153,6 +162,7 @@ Host tests for the platform-independent code:
 cc -Isrc/audio tests/id3_cover_test.c src/audio/id3_cover.c && ./a.out
 cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
 cc -Wall -Wextra -Werror -Isrc/portal tests/portal_proto_test.c src/portal/portal_proto.c && ./a.out
+cc -Wall -Wextra -Werror -Isrc/audio tests/spectrum_test.c src/audio/spectrum.c -lm && ./a.out
 sh tests/mp4_test.sh    # MP4/MOV demuxer on clips made by ffmpeg (needs ffmpeg + ffprobe)
 sh tests/avi_test.sh    # AVI header + audio/video chunk walker on ffmpeg clips (PCM, 8-bit, MP3, AAC sound)
 cc -Isrc/audio tests/avsync_test.c src/audio/avsync.c && ./a.out   # A/V clock, AAC config/ADTS, PCM order

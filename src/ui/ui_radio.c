@@ -2,13 +2,15 @@
  * See ui_screens.h, radio/stations.h (list file) and radio/stream.h (download).
  *
  * Playback itself runs in the audio task (audio_play_stream), so the radio keeps playing when these screens
- * are left or the display turns off; the knob turns the volume while it plays, as for music. */
+ * are left or the display turns off; the knob turns the volume while it plays, as for music. The player screen
+ * has the round spectrum visualiser (ui_viz.h) behind its text. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "ui_screens.h"
 #include "ui_nav.h"
 #include "ui_theme.h"
+#include "ui_viz.h"
 #include "audio.h"
 #include "stream.h"
 #include "stations.h"
@@ -87,6 +89,9 @@ lv_obj_t *ui_radio_play_create(void)
     if (refresh_timer) lv_timer_delete(refresh_timer);   /* previous screen not deleted yet */
     player_scr = scr;
     lv_obj_add_event_cb(scr, player_deleted_cb, LV_EVENT_DELETE, NULL);
+
+    /* Spectrum visualiser behind everything (the radio has no cover, so cover mode just shows nothing there) */
+    ui_viz_create(scr, NULL, NULL);
 
     /* Buffer gauge around the rim: how full the download buffer is (empty = about to stutter) */
     buffer_arc = lv_arc_create(scr);

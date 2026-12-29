@@ -115,7 +115,8 @@ lv_obj_t *ui_radio_play_create(void)
      *   name     y  -58..-28   inside the disc, 152 px wide, scrolls when longer
      *   title    y  -22..22    inside the disc, two lines of 186 px, cut with "..." beyond
      *   status   y   28..44    inside the disc
-     *   toggle   y   50..102   52 px circle: clears the 152-degree bars (36 px from its centre) and Back (y 110) */
+     *   toggle   y   48..96    48 px circle: inside the disc rim, clear of the 152-degree bars (34 px from its
+     *                          centre) and of the Back button (top y 110, touch area from y 104) */
     const int32_t line14 = lv_font_get_line_height(&lv_font_montserrat_14);   /* 16 */
     const int32_t line20 = lv_font_get_line_height(&lv_font_montserrat_20);   /* 22 */
     const int32_t line28 = lv_font_get_line_height(&lv_font_montserrat_28);   /* 30 */
@@ -157,14 +158,14 @@ lv_obj_t *ui_radio_play_create(void)
     lv_obj_align(status_label, LV_ALIGN_CENTER, 0, 28 + line14 / 2);
 
     lv_obj_t *toggle = lv_button_create(scr);
-    lv_obj_set_size(toggle, 52, 52);
+    lv_obj_set_size(toggle, 48, 48);
     lv_obj_set_style_radius(toggle, LV_RADIUS_CIRCLE, 0);
     theme_button(toggle);
     toggle_label = lv_label_create(toggle);
     lv_obj_set_style_text_font(toggle_label, &lv_font_montserrat_28, 0);
     lv_obj_center(toggle_label);
     lv_obj_add_event_cb(toggle, toggle_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_align(toggle, LV_ALIGN_CENTER, 0, 76);
+    lv_obj_align(toggle, LV_ALIGN_CENTER, 0, 72);
 
     ui_nav_add_back_button_to(scr, SCREEN_RADIO);
     refresh_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);

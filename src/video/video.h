@@ -7,7 +7,7 @@
  *     `ffmpeg -i in.mp4 -vf scale=360:360 -q:v 5 -f mjpeg out.mjpeg`); played at VIDEO_DEFAULT_FPS.
  *   - .avi with an MJPEG video stream; the frame rate comes from the AVI header. Audio streams are ignored.
  *   - .mp4 / .mov / .m4v with a Motion-JPEG video track (mp4.c); every frame is shown for its own duration
- *     from the sample table. The index may be at the start or the end of the file. Audio is ignored for now.
+ *     from the sample table. The index may be at the start or the end of the file. Files over 2 GB are refused\n *     (32-bit off_t in this C library). Audio is ignored for now.
  *     H.264/H.265 and other codecs are refused with a message (video_error_text()) telling how to convert:
  *     `ffmpeg -i in.mp4 -vf scale=360:-2 -c:v mjpeg -q:v 5 out.mp4`
  *

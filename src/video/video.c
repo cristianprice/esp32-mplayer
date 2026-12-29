@@ -277,6 +277,14 @@ static esp_err_t mp4_open_file(const char *path)
 {
     struct stat st;
     if (stat(path, &st) != 0) return ESP_ERR_NOT_FOUND;
+    /* This C library's off_t is 32-bit, so FAT files of 2-4 GB show a negative size and cannot be seeked
+     * past 2 GB. Refuse them up front with a clear message rather than failing somewhere in the middle. */
+    if (st.st_size < 0 || (sizeof(off_t) < 8 && (uint64_t)st.st_size > INT32_MAX)) {
+        snprintf(err_text, sizeof(err_text), "Video files over 2 GB can't be played.\nSplit or re-encode it:\n"
+                 VIDEO_CONVERT_CMD);
+        ESP_LOGE(TAG, "MP4 larger than 2 GB");
+        return ESP_ERR_INVALID_SIZE;
+    }
     mp4_io_t io = {.read_at = mp4_read_at, .ctx = NULL, .size = (uint64_t)st.st_size};
     mp4_err_t e = mp4_open(&mp4, &io);
     if (e != MP4_OK) {

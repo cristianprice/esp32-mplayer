@@ -60,7 +60,7 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   for next) or start a slideshow (6 s per photo;
   decoded with esp_jpeg, large photos are downscaled while decoding; JPEG only).
 - **Video**: Motion-JPEG `.avi` (frame rate from the header, audio ignored), `.mp4`/`.mov`/`.m4v` (each frame
-  timed from the sample table; index at the start or end of the file, 64-bit offsets; audio track found but
+  timed from the sample table; index at the start or end of the file; files up to 2 GB, as the C library's 32-bit file offsets\n  cannot seek further, although the parser handles 64-bit offsets; audio track found but
   not played yet) and raw `.mjpeg`/`.mjpg` (25 fps), listed from `/video` and `/mjpeg` or opened from the
   Library. MP4s with H.264, H.265 or other codecs show "MP4 with H.264 isn't supported - convert to MJPEG"
   with the ffmpeg command below instead of playing. Decoded by the S31's hardware JPEG

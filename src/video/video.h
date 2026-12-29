@@ -5,7 +5,8 @@
  * Supported containers:
  *   - raw .mjpeg / .mjpg: JPEG pictures back to back (as produced by e.g.
  *     `ffmpeg -i in.mp4 -vf scale=360:360 -q:v 5 -f mjpeg out.mjpeg`); played at VIDEO_DEFAULT_FPS.
- *   - .avi with an MJPEG video stream (avi.c); the frame rate comes from the AVI header.
+ *   - .avi with an MJPEG video stream (avi.c); the frame rate comes from the AVI header. OpenDML files over
+ *     1 GB (RIFF 'AVIX' parts) play to the end, up to the 2 GB limit of this C library's 32-bit off_t.
  *   - .mp4 / .mov / .m4v with a Motion-JPEG video track (mp4.c); every frame is shown for its own duration
  *     from the sample table. The index may be at the start or the end of the file. Files over 2 GB are refused
  *     (32-bit off_t in this C library).

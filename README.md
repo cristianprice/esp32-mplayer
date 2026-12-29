@@ -82,16 +82,21 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   60 s; a tap or knob turn dismisses it. The last duration is remembered.
 - **Photos**: list of the JPEG, PNG and BMP files in `/pic` on the SD card; pick one to view it (prev/next
   buttons, tap for next) or start a slideshow (6 s per photo; folders may mix formats). JPEG is decoded with
-  esp_jpeg (large photos downscaled while decoding). PNG and BMP go through `src/image/` (LVGL's lodepng for
-  PNG, a row-by-row reader for BMP) and are downscaled to fit 360x360 by averaging, keeping the aspect ratio
-  with black bars. PNG: palette, grey, alpha (blended over black), tRNS and interlaced files work; 16-bit per
-  channel files are refused. A PNG is decoded whole (about 8 bytes per pixel in PSRAM), so one larger than the
-  free PSRAM allows (depends on what else is running: about 1-1.5 Mpx, so 1920x1080 is likely too big) shows
-  "Image too large (WxH)" instead.
+  esp_jpeg (large photos downscaled while decoding). PNG and BMP go through `src/image/` and are downscaled to
+  fit 360x360 by averaging, keeping the aspect ratio with black bars. PNG is streamed (`png_stream.c`): the
+  file is read in 4 KB pieces, inflated through a 32 KB window (vendored miniz inflater) and each row goes
+  straight into the scaler, so any size up to 16384 pixels a side works in about 100 KB of PSRAM, e.g. a
+  4000x3000 photo or a 1920x1080 screenshot (decoding takes a while for such pictures: it reads and inflates the
+  whole file). Palette, grey, alpha (blended over black), tRNS and 16-bit files work. Adam7-interlaced PNGs
+  (rare) still go through LVGL's lodepng, decoded whole (about 8 bytes per pixel in PSRAM): an interlaced one
+  larger than the free PSRAM allows (about 1-1.5 Mpx) shows "Image too large (WxH)", and interlaced 16-bit
+  files are refused.
   BMP: uncompressed 1/4/8/16/24/32-bit, any size. Undecodable files show the reason and the file name.
-- **Video**: Motion-JPEG `.avi` (frame rate from the header), `.mp4`/`.mov`/`.m4v` (each frame timed from the
-  sample table; index at the start or end of the file; files up to 2 GB, as the C library's 32-bit file
-  offsets cannot seek further, although the parser handles 64-bit offsets) and raw `.mjpeg`/`.mjpg` (25 fps,
+- **Video**: Motion-JPEG `.avi` (frame rate from the header; OpenDML files over 1 GB, which ffmpeg and cameras
+  write as several RIFF parts, play through all parts), `.mp4`/`.mov`/`.m4v` (each frame timed from the
+  sample table; index at the start or end of the file), both up to 2 GB, as the C library's 32-bit file
+  offsets cannot seek further (larger files are refused with a message), although the parsers handle 64-bit
+  offsets, and raw `.mjpeg`/`.mjpg` (25 fps,
   no sound), listed from `/video` and `/mjpeg` or opened from the Library. MP4s with H.264, H.265 or other
   codecs show "MP4 with H.264 isn't supported - convert to MJPEG" with the ffmpeg command below instead of
   playing. Decoded by the S31's hardware JPEG codec into double-buffered RGB565. Tap shows/hides play/pause
@@ -158,10 +163,15 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   a 170 ms PSRAM buffer with a gentle rate correction (at most 0.2 %, inaudible) absorbs it without clicks.
   A video that is playing is closed as well (the USB screen replaces it). The other way round, opening a
   video with sound stops the USB sound; the PC keeps streaming but is heard again only when it starts a new
-  stream. Media keys (play/pause/next on the PC) are not provided. Off by default: while on, the USB PHY stays
+  stream. While a PC is connected, the screen's previous / play-pause / next buttons send media keys to the PC
+  (the device is also a USB HID "consumer control" device, "ESP32 Media Player Controls"), which control
+  whichever player has focus there (Spotify, a browser, VLC...). When the PC streams but the device is
+  playing something else, the middle button takes the PC's sound back instead. No volume keys: the volume is
+  already shared through the audio class. Off by default: while on, the USB PHY stays
   powered and light sleep is blocked; **USB: Off** disconnects from the PC at once (the USB task and its
   buffer stay allocated until the next reboot). Flashing and the serial console use the other cable
-  orientation (notch down) and are not affected. Cost: about 34 KB flash and 2.8 KB static internal RAM
+  orientation (notch down) and are not affected. The USB ID is 303A:4014 (it was 4010 before the media keys:
+  Windows installs the drivers again once). Cost: about 36 KB flash and 2.9 KB static internal RAM
   (TinyUSB state and endpoint buffers, also while off) plus, once enabled, a 6 KB task stack and the 32 KB
   buffer, both in PSRAM. Details and PC test steps: [src/usbaudio/README.md](src/usbaudio/README.md).
 - **Haptics**: DRV2605L driver.
@@ -198,17 +208,18 @@ cc -Wall -Wextra -Werror -Isrc/portal tests/portal_proto_test.c src/portal/porta
 cc -Wall -Wextra -Werror -Isrc/audio tests/spectrum_test.c src/audio/spectrum.c -lm && ./a.out
 sh tests/mp4_test.sh    # MP4/MOV demuxer on clips made by ffmpeg (needs ffmpeg + ffprobe)
 sh tests/avi_test.sh    # AVI header + audio/video chunk walker on ffmpeg clips (PCM, 8-bit, MP3, AAC sound)
+                        # and a synthetic OpenDML (multi-RIFF) file; AVI_BIG=1 adds a real 1.06 GB OpenDML
+                        # file made by ffmpeg, checked chunk by chunk against ffprobe (needs 1.3 GB in $TMPDIR)
 cc -Isrc/audio tests/avsync_test.c src/audio/avsync.c && ./a.out   # A/V clock, AAC config/ADTS, PCM order
 ```
 
-Host test for PNG/BMP decoding (needs `managed_components` from a firmware build; fixtures are generated by
-`tests/gen_image_fixtures.py` into `tests/image_fixtures.h`):
+Host tests for PNG/BMP decoding (need `managed_components` from a firmware build, python3 and ffmpeg; the tiny
+fixtures are generated by `tests/gen_image_fixtures.py` into `tests/image_fixtures.h`, the streaming-PNG cases
+by `tests/gen_png_cases.py` and ffmpeg at run time), and the USB audio FIFO:
 
 ```
-L=managed_components/lvgl__lvgl
-D="-fsanitize=address,undefined -DLV_CONF_SKIP -DLV_USE_LODEPNG=1 -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_ENCODER -I$L"
-cc $D -w -c $L/src/libs/lodepng/lodepng.c -o lodepng.o
-cc $D -Wall -Wextra -Werror -Isrc/image -Itests tests/image_decode_test.c src/image/image_decode.c lodepng.o && ./a.out
+sh tests/png_stream_test.sh   # image_decode_test + png_stream_test under ASan/UBSan: every PNG variant, damaged
+                              # files, ffmpeg-made 4000x3000 / 1920x1080 / 16-bit / palette PNGs vs ffmpeg
 cc -Wall -Wextra -Werror -Isrc/usbaudio tests/uac_core_test.c src/usbaudio/uac_core.c -lm && ./a.out   # USB audio drift FIFO
 cc -Wall -Wextra -Werror -Isrc/storage tests/file_busy_test.c src/storage/file_busy.c -lpthread && ./a.out
 ```
@@ -217,6 +228,8 @@ cc -Wall -Wextra -Werror -Isrc/storage tests/file_busy_test.c src/storage/file_b
 
 One directory per feature under `src/`: `bus`, `display`, `touch`, `haptics`, `storage`, `input`,
 `settings`, `power`, `status`, `net`, `portal` (Wi-Fi setup from a phone, see `src/portal/README.md`), `ftp`,
-`library`, `audio`, `radio`, `clock`, `bt`, `usbaudio` (USB sound card, see `src/usbaudio/README.md`), `image`
-(PNG/BMP decoding), `video` (playback engine, MP4/MOV demuxer, AVI parser), `ui`, `diag`. The video sound track
+`library`, `audio`, `radio`, `clock`, `bt`, `usbaudio` (USB sound card and media keys, see
+`src/usbaudio/README.md`), `image` (PNG/BMP decoding; streaming PNG decoder with a vendored miniz inflater in
+`image/third_party/miniz`, see its README), `video` (playback engine, MP4/MOV demuxer, AVI/OpenDML parser),
+`ui`, `diag`. The video sound track
 lives in `audio` (`av_audio.c`: ring, decoding on the audio task, audio clock; `avsync.c`: its pure maths).

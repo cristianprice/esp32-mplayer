@@ -31,11 +31,13 @@
 #define CFG_TUSB_MEM_ALIGN          TU_ATTR_ALIGNED(4)
 #define CFG_TUD_ENDPOINT0_SIZE      64
 
-/* ---- Classes: one UAC2 function (speaker), nothing else ---- */
+/* ---- Classes: one UAC2 function (speaker) and one HID interface (media keys) ---- */
 #define CFG_TUD_AUDIO               1
 #define CFG_TUD_CDC                 0
 #define CFG_TUD_MSC                 0
-#define CFG_TUD_HID                 0
+#define CFG_TUD_HID                 1
+/* HID endpoint/control buffers (TinyUSB keeps three, static internal RAM): the consumer report is 2 bytes */
+#define CFG_TUD_HID_EP_BUFSIZE      8
 #define CFG_TUD_MIDI                0
 #define CFG_TUD_VENDOR              0
 

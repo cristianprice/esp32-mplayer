@@ -10,8 +10,14 @@
  * avi_iter_next() walks the 'movi' chunks of one stream (it steps into 'rec ' groups and over everything
  * else by size), so the player can read the audio of a file with its own reader position, independent of
  * the picture reader. Only chunk headers are read; the data is read by the caller at the returned offset.
- * The 'idx1' index is not needed for that and is ignored. OpenDML files over 1 GB ('AVIX' extensions) play
- * up to the end of the first 'movi' list.
+ * The 'idx1' index is not needed for that and is ignored.
+ *
+ * OpenDML (AVI 2.0, files over 1 GB): writers start a new RIFF list every ~1 GB, so the file is
+ *   RIFF 'AVI ' (hdrl, movi, idx1)  RIFF 'AVIX' (LIST 'movi')  RIFF 'AVIX' (LIST 'movi') ...
+ * When a walker reaches the end of one 'movi' it continues with the 'movi' of the next 'AVIX' list
+ * (avi_next_segment(), which avi_iter_next() calls by itself), so pictures and sound play through all of them.
+ * The OpenDML indexes (the 'indx' super index in each 'strl', 'ix##' standard indexes inside 'movi') are only
+ * needed for seeking: the walkers step over 'ix##' chunks like any other chunk of another stream.
  *
  * Timing (AVI spec, 'strh'): a stream's samples last dwScale / dwRate seconds. With dwSampleSize == 0 every
  * chunk is one sample (video frames, VBR audio such as MP3 as written by ffmpeg); otherwise a chunk holds
@@ -56,6 +62,7 @@ typedef struct {
     uint32_t frame_us;         /* avih: microseconds per frame (0 if missing) */
     uint64_t movi_start;       /* offset of the first chunk inside 'movi' */
     uint64_t movi_end;         /* offset just past the 'movi' list (clamped to the file size) */
+    uint64_t riff_end;         /* offset just past the first RIFF list (clamped): an OpenDML 'AVIX' starts here */
 
     avi_stream_t video;        /* first video stream */
     char video_fourcc[5];      /* its compression (strf biCompression, or strh fccHandler), e.g. "MJPG" */
@@ -77,10 +84,18 @@ typedef struct {
     uint32_t size;
 } avi_chunk_t;
 
+/* One 'movi' list of an OpenDML continuation ('AVIX') RIFF list */
+typedef struct {
+    uint64_t movi_start;       /* offset of its first chunk */
+    uint64_t movi_end;         /* offset just past it (clamped to its RIFF list and the file size) */
+    uint64_t riff_end;         /* offset just past its RIFF list (clamped): the next 'AVIX' starts here */
+} avi_segment_t;
+
 typedef struct {
     const avi_io_t *io;
     uint64_t pos;              /* next chunk header */
-    uint64_t end;              /* end of 'movi' */
+    uint64_t end;              /* end of the current 'movi' */
+    uint64_t riff_end;         /* end of the RIFF list holding it: where the next 'AVIX' is looked for */
     char id[2];                /* stream number digits */
     char type[2];              /* "wb", or "dc" (which also accepts "db") */
 } avi_iter_t;
@@ -88,10 +103,17 @@ typedef struct {
 /* Parses the header of an AVI file. Returns AVI_OK when the 'movi' list was found. */
 avi_err_t avi_parse(avi_info_t *info, const avi_io_t *io);
 
+/* Finds the 'movi' list of the OpenDML 'AVIX' RIFF list that starts at riff_end (the end of the previous
+ * RIFF list: avi_info_t.riff_end or the previous segment's riff_end). An 'AVIX' list without 'movi' is
+ * skipped. Returns 1 with *seg filled, 0 when there is none (end of file, or anything but RIFF 'AVIX'
+ * there), -1 on a read error. */
+int avi_next_segment(const avi_io_t *io, uint64_t riff_end, avi_segment_t *seg);
+
 /* Prepares *it to walk the chunks of `stream` whose id ends in type ("wb" audio, "dc" video). */
 void avi_iter_init(avi_iter_t *it, const avi_info_t *info, const avi_io_t *io, int stream, const char *type);
 
-/* Gives the next chunk of the stream. Returns 1 with *c filled, 0 at the end of 'movi', -1 on a read error. */
+/* Gives the next chunk of the stream, continuing into the 'movi' of each following OpenDML 'AVIX' list.
+ * Returns 1 with *c filled, 0 at the end of the last 'movi', -1 on a read error. */
 int avi_iter_next(avi_iter_t *it, avi_chunk_t *c);
 
 /* Presentation time in microseconds of an audio chunk, given how many chunks and data bytes of the stream

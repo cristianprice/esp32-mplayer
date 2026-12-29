@@ -8,6 +8,8 @@
  *               > LIST 'INFO', JUNK ...
  *               > LIST 'movi' > ##dc / ##wb chunks, LIST 'rec ' groups, ix## index chunks
  *               > idx1
+ *   RIFF 'AVIX' > LIST 'movi' > ...       OpenDML (AVI 2.0) continuation, one per further ~1 GB
+ *   RIFF 'AVIX' > ...
  * Everything read from the file is untrusted: sizes are checked against the enclosing list and the file.
  */
 #include <string.h>
@@ -97,8 +99,11 @@ avi_err_t avi_parse(avi_info_t *info, const avi_io_t *io)
     uint8_t h[12];
     if (io->size < 12 || io->read_at(io->ctx, 0, h, 12)) return AVI_ERR_IO;
     if (!is_id(h, "RIFF") || !is_id(h + 8, "AVI ")) return AVI_ERR_FORMAT;
-    uint64_t end = (uint64_t)le32(h + 4) + 8;
+    uint32_t riff_size = le32(h + 4);
+    uint64_t end = (uint64_t)riff_size + 8;
     if (end > io->size) end = io->size;   /* truncated file: play what is there */
+    /* A RIFF list is padded to an even size like any chunk; an OpenDML 'AVIX' list would follow it */
+    info->riff_end = end + (riff_size & 1) <= io->size ? end + (riff_size & 1) : io->size;
 
     uint64_t pos = 12;
     while (pos + 8 <= end) {
@@ -141,11 +146,39 @@ avi_err_t avi_parse(avi_info_t *info, const avi_io_t *io)
     return AVI_ERR_FORMAT;   /* no 'movi' */
 }
 
+int avi_next_segment(const avi_io_t *io, uint64_t pos, avi_segment_t *seg)
+{
+    uint8_t h[12];
+    /* Each pass moves pos forward by at least one RIFF header (8 bytes), so this ends */
+    while (pos + 12 <= io->size) {
+        if (io->read_at(io->ctx, pos, h, 12)) return -1;
+        if (!is_id(h, "RIFF") || !is_id(h + 8, "AVIX")) return 0;   /* trailing junk, or another kind of RIFF */
+        uint32_t riff_size = le32(h + 4);
+        uint64_t end = pos + 8 + riff_size + (riff_size & 1);
+        if (end > io->size) end = io->size;   /* the last segment of a cut-off file */
+        uint64_t p = pos + 12;
+        while (p + 12 <= end) {
+            if (io->read_at(io->ctx, p, h, 12)) return -1;
+            uint32_t size = le32(h + 4);
+            if (is_id(h, "LIST") && size >= 4 && is_id(h + 8, "movi")) {
+                seg->movi_start = p + 12;
+                seg->movi_end = p + 8 + size < end ? p + 8 + size : end;
+                seg->riff_end = end;
+                return 1;
+            }
+            p += 8 + (uint64_t)size + (size & 1);   /* JUNK or other chunks before 'movi' */
+        }
+        pos = end;   /* an 'AVIX' list without 'movi': try the next one */
+    }
+    return 0;
+}
+
 void avi_iter_init(avi_iter_t *it, const avi_info_t *info, const avi_io_t *io, int stream, const char *type)
 {
     it->io = io;
     it->pos = info->movi_start;
     it->end = info->movi_end;
+    it->riff_end = info->riff_end;
     it->id[0] = (char)('0' + stream / 10 % 10);
     it->id[1] = (char)('0' + stream % 10);
     it->type[0] = type[0];
@@ -155,25 +188,33 @@ void avi_iter_init(avi_iter_t *it, const avi_info_t *info, const avi_io_t *io, i
 int avi_iter_next(avi_iter_t *it, avi_chunk_t *c)
 {
     uint8_t h[8];
-    while (it->pos + 8 <= it->end) {
-        if (it->io->read_at(it->io->ctx, it->pos, h, 8)) return -1;
-        uint32_t size = le32(h + 4);
-        uint64_t data = it->pos + 8;
-        if (is_id(h, "LIST")) {               /* 'rec ' groups: step inside by skipping just the list type */
-            it->pos = data + 4;
-            continue;
+    for (;;) {
+        while (it->pos + 8 <= it->end) {
+            if (it->io->read_at(it->io->ctx, it->pos, h, 8)) return -1;
+            uint32_t size = le32(h + 4);
+            uint64_t data = it->pos + 8;
+            if (is_id(h, "LIST")) {           /* 'rec ' groups: step inside by skipping just the list type */
+                it->pos = data + 4;
+                continue;
+            }
+            it->pos = data + size + (size & 1);
+            bool type_ok = (h[2] == it->type[0] && h[3] == it->type[1]) ||
+                           (it->type[0] == 'd' && h[2] == 'd' && h[3] == 'b');   /* uncompressed video frames */
+            if (h[0] == it->id[0] && h[1] == it->id[1] && type_ok) {
+                if (size > it->end - data) return 0;   /* cut off by the end of the file */
+                c->offset = data;
+                c->size = size;
+                return 1;
+            }
         }
-        it->pos = data + size + (size & 1);
-        bool type_ok = (h[2] == it->type[0] && h[3] == it->type[1]) ||
-                       (it->type[0] == 'd' && h[2] == 'd' && h[3] == 'b');   /* uncompressed video frames */
-        if (h[0] == it->id[0] && h[1] == it->id[1] && type_ok) {
-            if (size > it->end - data) return 0;   /* cut off by the end of the file */
-            c->offset = data;
-            c->size = size;
-            return 1;
-        }
+        /* End of this 'movi': an OpenDML file goes on in the next RIFF 'AVIX' list */
+        avi_segment_t seg;
+        int r = avi_next_segment(it->io, it->riff_end, &seg);
+        if (r <= 0) return r;
+        it->pos = seg.movi_start;
+        it->end = seg.movi_end;
+        it->riff_end = seg.riff_end;
     }
-    return 0;
 }
 
 int64_t avi_audio_time_us(const avi_info_t *info, uint64_t chunks_before, uint64_t bytes_before)

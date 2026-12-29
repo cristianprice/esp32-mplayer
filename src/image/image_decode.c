@@ -1,7 +1,12 @@
 /* PNG and BMP decoding to RGB565, downscaled to fit a box. See image_decode.h.
  *
- * PNG goes through the lodepng copy bundled with LVGL (CONFIG_LV_USE_LODEPNG), already linked for cover art,
- * so it costs no extra flash. LVGL's version is modified: lodepng_decode() hands back an lv_draw_buf_t *
+ * PNG, non-interlaced (nearly all files): streamed by png_stream.c, which inflates the file piece by piece
+ * and hands over one RGB row at a time; the rows go straight into the scaler below. Memory stays around
+ * 100 KB of PSRAM whatever the picture size, so a 4000x3000 photo shows scaled down, and 16-bit files work.
+ * From a file, the PNG is read in 4 KB pieces and never loaded whole.
+ *
+ * PNG, Adam7-interlaced: its rows arrive in seven passes, so it goes through the lodepng copy bundled with
+ * LVGL (CONFIG_LV_USE_LODEPNG), already linked for cover art. LVGL's version is modified: lodepng_decode() hands back an lv_draw_buf_t *
  * (not a byte array) whose buffer is always 4 bytes per pixel, and it decodes the whole image at once:
  *   - the compressed IDAT chunks are first copied into one buffer (about the file size);
  *   - they are inflated into "scanlines" (native bits per pixel plus one filter byte per row);
@@ -13,13 +18,15 @@
  * the file is even loaded.
  *
  * Asking lodepng for 8-bit RGBA makes palette, grey, tRNS (transparent colour key) and Adam7-interlaced
- * files all arrive in one layout, R,G,B,A per pixel; alpha is then blended over black.
+ * files all arrive in one layout, R,G,B,A per pixel; alpha is then blended over black, the same way
+ * png_stream.c does it, so both paths give identical pixels (tests/png_stream_test.c checks that).
  *
  * BMP is parsed here: uncompressed 1/4/8-bit palette, 16-bit (555 or bit masks), 24-bit and 32-bit
  * (bit masks), bottom-up or top-down. Rows are read one at a time, from memory or straight from the file.
  *
  * Both feed rows of RGB888 into a box-filter scaler that keeps only one output row of sums, so downscaling
  * needs no full-size intermediate image. */
+#include <inttypes.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,21 +34,29 @@
 #include "lvgl.h"
 #include "src/libs/lodepng/lodepng.h"
 #include "image_decode.h"
+#include "png_stream.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #define BIG_ALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 #define BIG_FREE(p)  heap_caps_free(p)
+#define NOW_US()     esp_timer_get_time()
 #else   /* host test build */
 #define BIG_ALLOC(n) malloc(n)
 #define BIG_FREE(p)  free(p)
+#define NOW_US()     0
 #endif
 
+#define YIELD_US       100000               /* streamed PNG: let other tasks run this often (see png_row) */
+
 #define MAX_DIM        16384                /* longest side accepted, any format */
-#define MAX_PNG_PIXELS (8u * 1024 * 1024)   /* hard cap; in practice the free-PSRAM check is lower */
+#define MAX_PNG_PIXELS (8u * 1024 * 1024)   /* lodepng (interlaced PNG) hard cap; the free-PSRAM check is lower */
 #define PSRAM_RESERVE  (1024 * 1024)        /* left free for the rest of the firmware while decoding */
 
-static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | p[2] << 8 | p[3]; }
 static uint32_t le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | p[1] << 8 | p[0]; }
 static unsigned le16(const uint8_t *p) { return p[1] << 8 | p[0]; }
 
@@ -104,9 +119,9 @@ typedef struct {
 
 static void scaler_free(scaler_t *s)
 {
-    free(s->acc);
-    free(s->col_of);
-    free(s->col_n);
+    BIG_FREE(s->acc);
+    BIG_FREE(s->col_of);
+    BIG_FREE(s->col_n);
     BIG_FREE(s->out);
     memset(s, 0, sizeof(*s));
 }
@@ -118,14 +133,17 @@ static bool scaler_init(scaler_t *s, uint32_t w, uint32_t h, unsigned max_w, uns
     s->h = h;
     s->oy = -1;
     fit(w, h, max_w, max_h, &s->ow, &s->oh);
+    /* All in PSRAM: col_of alone is 8 KB for a 4000-pixel-wide picture, and internal RAM is scarce */
     s->out = BIG_ALLOC((size_t)s->ow * s->oh * 2);
-    s->acc = calloc((size_t)s->ow * 3, sizeof(uint32_t));
-    s->col_of = malloc((size_t)w * sizeof(uint16_t));
-    s->col_n = calloc(s->ow, sizeof(uint32_t));
+    s->acc = BIG_ALLOC((size_t)s->ow * 3 * sizeof(uint32_t));
+    s->col_of = BIG_ALLOC((size_t)w * sizeof(uint16_t));
+    s->col_n = BIG_ALLOC((size_t)s->ow * sizeof(uint32_t));
     if (!s->out || !s->acc || !s->col_of || !s->col_n) {
         scaler_free(s);
         return false;
     }
+    memset(s->acc, 0, (size_t)s->ow * 3 * sizeof(uint32_t));
+    memset(s->col_n, 0, (size_t)s->ow * sizeof(uint32_t));
     for (uint32_t x = 0; x < w; x++) {
         s->col_of[x] = (uint16_t)((uint64_t)x * s->ow / w);
         s->col_n[s->col_of[x]]++;
@@ -174,7 +192,107 @@ static void scaler_finish(scaler_t *s, image_rgb565_t *out)
     scaler_free(s);
 }
 
-/* ---------------------------------------------------------------- PNG */
+/* ---------------------------------------------------------------- PNG, streamed (png_stream.c) */
+
+static image_err_t png_err(png_status_t e)
+{
+    switch (e) {
+        case PNG_OK: return IMAGE_OK;
+        case PNG_ERR_FORMAT: return IMAGE_ERR_FORMAT;
+        case PNG_ERR_CORRUPT: return IMAGE_ERR_CORRUPT;
+        case PNG_ERR_INTERLACED: return IMAGE_ERR_UNSUPPORTED;
+        case PNG_ERR_NO_MEMORY: return IMAGE_ERR_NO_MEMORY;
+        case PNG_ERR_IO: return IMAGE_ERR_IO;
+    }
+    return IMAGE_ERR_CORRUPT;
+}
+
+typedef struct {
+    scaler_t s;
+    int64_t yielded_at;     /* NOW_US() of the last yield */
+} png_job_t;
+
+/* Row callback: into the scaler. A 12-Mpixel PNG takes seconds, and the photo viewer decodes on the LVGL
+ * task: every YIELD_US it sleeps one tick, so lower-priority tasks and the idle task (watched by the task
+ * watchdog) still run meanwhile. */
+static void png_row(void *user, uint32_t y, const uint8_t *rgb)
+{
+    png_job_t *job = user;
+    scaler_row(&job->s, y, rgb);
+#ifdef ESP_PLATFORM
+    if (NOW_US() - job->yielded_at > YIELD_US) {
+        vTaskDelay(1);
+        job->yielded_at = NOW_US();
+    }
+#endif
+}
+
+/* Decodes a non-interlaced PNG whose header png_stream_header() has just read from io */
+static image_err_t decode_png_stream(const png_io_t *io, const png_header_t *h, unsigned max_w, unsigned max_h,
+                                     image_rgb565_t *out)
+{
+    if (h->width > MAX_DIM || h->height > MAX_DIM) return IMAGE_ERR_TOO_BIG;
+    png_job_t job = {.yielded_at = NOW_US()};
+    if (!scaler_init(&job.s, h->width, h->height, max_w, max_h)) return IMAGE_ERR_NO_MEMORY;
+    int64_t t0 = NOW_US();
+    png_status_t e = png_stream_rows(io, h, png_row, &job);
+    if (e != PNG_OK) {
+        scaler_free(&job.s);
+        return png_err(e);
+    }
+    scaler_finish(&job.s, out);
+#ifdef ESP_PLATFORM
+    ESP_LOGI("image", "PNG %" PRIu32 "x%" PRIu32 " (%u-bit, type %u) streamed in %d ms", h->width, h->height,
+             h->depth, h->color_type, (int)((NOW_US() - t0) / 1000));
+#else
+    (void)t0;
+#endif
+    return IMAGE_OK;
+}
+
+/* Byte sources for png_stream: a memory block, or a file read front to back */
+typedef struct {
+    const uint8_t *p;
+    size_t size, pos;
+} mem_src_t;
+
+static int mem_read(void *ctx, void *buf, size_t len)
+{
+    mem_src_t *m = ctx;
+    if (len > m->size - m->pos) return PNG_IO_END;
+    memcpy(buf, m->p + m->pos, len);
+    m->pos += len;
+    return 0;
+}
+
+static int mem_skip(void *ctx, size_t len)
+{
+    mem_src_t *m = ctx;
+    if (len > m->size - m->pos) return PNG_IO_END;
+    m->pos += len;
+    return 0;
+}
+
+static int file_read(void *ctx, void *buf, size_t len)
+{
+    FILE *f = ctx;
+    if (fread(buf, 1, len, f) == len) return 0;
+    return ferror(f) ? PNG_IO_ERROR : PNG_IO_END;
+}
+
+/* Seeking past the end succeeds; the next read then reports the truncation */
+static int file_skip(void *ctx, size_t len)
+{
+    FILE *f = ctx;
+    while (len) {
+        long k = len > 0x40000000 ? 0x40000000 : (long)len;   /* long may be 32-bit */
+        if (fseek(f, k, SEEK_CUR)) return PNG_IO_ERROR;
+        len -= (size_t)k;
+    }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- PNG, interlaced (lodepng) */
 
 /* Checks a PNG's size against the hard caps and the free PSRAM (see the memory notes at the top).
  * extra: bytes needed besides lodepng's buffers (the IDAT copy, plus the file itself if not loaded yet). */
@@ -269,8 +387,32 @@ static image_err_t decode_png(const uint8_t *data, size_t size, unsigned max_w, 
     return IMAGE_OK;
 }
 
-/* ---------------------------------------------------------------- BMP */
+/* Interlaced PNG file: lodepng needs it whole in memory. head: the first n bytes of the file. */
+static image_err_t decode_png_whole_file(FILE *f, const uint8_t *head, size_t n, unsigned max_w, unsigned max_h,
+                                         image_rgb565_t *out)
+{
+    image_err_t err;
+    long size = -1;
+    if (n >= 26 && fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    if (size <= 0 || memcmp(head + 12, "IHDR", 4)) {
+        err = IMAGE_ERR_CORRUPT;
+    } else {
+        /* Refuse before loading: the file buffer and lodepng's IDAT copy both count */
+        err = png_fits(out->src_width, out->src_height, head[24], head[25], 2 * (uint64_t)size, max_w, max_h);
+    }
+    uint8_t *buf = err == IMAGE_OK ? BIG_ALLOC((size_t)size) : NULL;
+    if (err == IMAGE_OK && !buf) err = IMAGE_ERR_NO_MEMORY;
+    if (buf) {
+        if (fseek(f, 0, SEEK_SET) == 0 && fread(buf, 1, (size_t)size, f) == (size_t)size)
+            err = decode_png(buf, (size_t)size, max_w, max_h, out);
+        else
+            err = IMAGE_ERR_IO;
+        BIG_FREE(buf);
+    }
+    return err;
+}
 
+/* ---------------------------------------------------------------- BMP */
 /* Byte source for the BMP reader: a memory block or an open file */
 typedef struct {
     const uint8_t *mem;
@@ -413,7 +555,17 @@ image_err_t image_decode_mem(const uint8_t *data, size_t size, unsigned max_w, u
 {
     memset(out, 0, sizeof(*out));
     if (!data || !max_w || !max_h) return IMAGE_ERR_FORMAT;
-    if (is_png(data, size)) return decode_png(data, size, max_w, max_h, out);
+    if (is_png(data, size)) {
+        mem_src_t m = {.p = data, .size = size};
+        png_io_t io = {.read = mem_read, .skip = mem_skip, .ctx = &m};
+        png_header_t h;
+        png_status_t e = png_stream_header(&io, &h);
+        if (e != PNG_OK) return png_err(e);
+        out->src_width = h.width;
+        out->src_height = h.height;
+        if (h.interlace) return decode_png(data, size, max_w, max_h, out);
+        return decode_png_stream(&io, &h, max_w, max_h, out);
+    }
     if (is_bmp(data, size)) {
         src_t src = {.mem = data, .size = size};
         return decode_bmp(&src, max_w, max_h, out);
@@ -433,25 +585,17 @@ image_err_t image_decode_file(const char *path, unsigned max_w, unsigned max_h, 
     size_t n = fread(head, 1, sizeof(head), f);
     image_err_t err;
     if (is_png(head, n)) {
-        long size = -1;
-        if (n == sizeof(head) && fseek(f, 0, SEEK_END) == 0) size = ftell(f);
-        if (size <= 0 || memcmp(head + 12, "IHDR", 4)) {
-            err = IMAGE_ERR_CORRUPT;
-        } else {
-            out->src_width = be32(head + 16);
-            out->src_height = be32(head + 20);
-            /* Refuse before loading: the file buffer and lodepng's IDAT copy both count */
-            err = png_fits(out->src_width, out->src_height, head[24], head[25], 2 * (uint64_t)size, max_w, max_h);
+        /* Streamed from the file (never loaded whole) unless interlaced */
+        png_header_t h;
+        png_io_t io = {.read = file_read, .skip = file_skip, .ctx = f};
+        png_status_t e = fseek(f, 0, SEEK_SET) ? PNG_ERR_IO : png_stream_header(&io, &h);
+        if (e == PNG_OK) {
+            out->src_width = h.width;
+            out->src_height = h.height;
         }
-        uint8_t *buf = err == IMAGE_OK ? BIG_ALLOC((size_t)size) : NULL;
-        if (err == IMAGE_OK && !buf) err = IMAGE_ERR_NO_MEMORY;
-        if (buf) {
-            if (fseek(f, 0, SEEK_SET) == 0 && fread(buf, 1, (size_t)size, f) == (size_t)size)
-                err = decode_png(buf, (size_t)size, max_w, max_h, out);
-            else
-                err = IMAGE_ERR_IO;
-            BIG_FREE(buf);
-        }
+        if (e != PNG_OK) err = png_err(e);
+        else if (!h.interlace) err = decode_png_stream(&io, &h, max_w, max_h, out);
+        else err = decode_png_whole_file(f, head, n, max_w, max_h, out);
     } else if (is_bmp(head, n)) {
         src_t src = {.f = f};
         err = decode_bmp(&src, max_w, max_h, out);

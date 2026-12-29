@@ -3,20 +3,25 @@
  * The controller enumerates at high speed whenever the host allows it; behind a full-speed-only hub or host
  * it falls back to full speed, where the same function is described with 1 ms packets (USB 2.0, 9.6.2:
  * a high-speed capable device must also answer the device-qualifier and other-speed-configuration requests).
- * The descriptors are const (flash) except the other-speed copy and the string buffer, which are small. Only
- * the TinyUSB task calls these. */
+ * The descriptors are const (flash) except the other-speed copy and the string buffer, which are small (the
+ * HID interface adds 25 bytes to the other-speed copy). Only the TinyUSB task calls these. */
 #include <stdio.h>
 #include <string.h>
 #include "esp_mac.h"
 #include "tusb.h"
 #include "usb_desc.h"
 
-/* Espressif's USB vendor ID with the TinyUSB-style product ID for "audio only" (0x4000 | 1 << 4). Windows
- * remembers drivers per VID:PID, so this must change if the set of interfaces ever changes. */
+/* Espressif's USB vendor ID with the TinyUSB-style product ID for "audio + HID" (0x4000 | 1 << 4 | 1 << 2;
+ * audio only was 0x4010). Windows remembers drivers per VID:PID, so this must change if the set of
+ * interfaces ever changes. */
 #define USB_VID   0x303A
-#define USB_PID   0x4010
+#define USB_PID   0x4014
 
-enum { STR_LANGID, STR_MANUFACTURER, STR_PRODUCT, STR_SERIAL, STR_FUNCTION, STR_COUNT };
+enum { STR_LANGID, STR_MANUFACTURER, STR_PRODUCT, STR_SERIAL, STR_FUNCTION, STR_HID, STR_COUNT };
+
+/* HID report: one 16-bit Consumer Page usage (HID Usage Tables 1.4, chapter 15), 0 = no key pressed. No
+ * report ID: this is the interface's only report. */
+static const uint8_t hid_report[] = {TUD_HID_REPORT_DESC_CONSUMER()};
 
 static const tusb_desc_device_t device = {
     .bLength = sizeof(tusb_desc_device_t),
@@ -59,7 +64,7 @@ static const tusb_desc_device_qualifier_t qualifier = {
                       + TUD_AUDIO20_DESC_TYPE_I_FORMAT_LEN + TUD_AUDIO20_DESC_STD_AS_ISO_EP_LEN \
                       + TUD_AUDIO20_DESC_CS_AS_ISO_EP_LEN)
 
-#define CONFIG_LEN (TUD_CONFIG_DESC_LEN + FUNCTION_LEN)
+#define CONFIG_LEN (TUD_CONFIG_DESC_LEN + FUNCTION_LEN + TUD_HID_DESC_LEN)
 
 #define STEREO (AUDIO20_CHANNEL_CONFIG_FRONT_LEFT | AUDIO20_CHANNEL_CONFIG_FRONT_RIGHT)
 #define RW(pos) (AUDIO20_CTRL_RW << (pos))
@@ -68,9 +73,10 @@ static const tusb_desc_device_qualifier_t qualifier = {
  *  - data: one packet every (micro)frame: 125 us at high speed (bInterval 1 = 2^0 microframes), 1 ms at
  *    full speed. Adaptive synchronisation: the device follows the host's rate (drift FIFO in uac_core.c), so
  *    no feedback endpoint is needed (Windows' UAC2 driver would require one for asynchronous mode);
- *  - interrupt: polled every 16 ms (bInterval 8 = 2^7 microframes at high speed, 16 frames at full speed). */
+ *  - interrupt (audio control changes and HID media keys): polled every 16 ms (bInterval 8 = 2^7 microframes
+ *    at high speed, 16 frames at full speed). */
 #define CONFIGURATION(_ep_size, _int_interval) \
-    TUD_CONFIG_DESCRIPTOR(1, UAC_ITF_COUNT, 0, CONFIG_LEN, 0x00, 500), \
+    TUD_CONFIG_DESCRIPTOR(1, USB_ITF_TOTAL, 0, CONFIG_LEN, 0x00, 500), \
     TUD_AUDIO20_DESC_IAD(UAC_ITF_CONTROL, UAC_ITF_COUNT, 0), \
     /* AudioControl interface, one endpoint (interrupt) */ \
     TUD_AUDIO20_DESC_STD_AC(UAC_ITF_CONTROL, 1, STR_FUNCTION), \
@@ -98,7 +104,10 @@ static const tusb_desc_device_qualifier_t qualifier = {
                                    (uint8_t)(TUSB_XFER_ISOCHRONOUS | TUSB_ISO_EP_ATT_ADAPTIVE | TUSB_ISO_EP_ATT_DATA), \
                                    _ep_size, 1), \
     TUD_AUDIO20_DESC_CS_AS_ISO_EP(AUDIO20_CS_AS_ISO_DATA_EP_ATT_NON_MAX_PACKETS_OK, AUDIO20_CTRL_NONE, \
-                                  AUDIO20_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_MILLISEC, 1)
+                                  AUDIO20_CS_AS_ISO_DATA_EP_LOCK_DELAY_UNIT_MILLISEC, 1), \
+    /* Media keys: HID, no boot protocol, one IN endpoint */ \
+    TUD_HID_DESCRIPTOR(USB_ITF_HID, STR_HID, HID_ITF_PROTOCOL_NONE, sizeof(hid_report), USB_EP_HID, \
+                       CFG_TUD_HID_EP_BUFSIZE, _int_interval)
 
 static const uint8_t config_hs[] = {CONFIGURATION(UAC_EP_SIZE_HS, 8)};
 static const uint8_t config_fs[] = {CONFIGURATION(UAC_EP_SIZE_FS, 16)};
@@ -122,6 +131,13 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index)
 {
     (void)index;
     return tud_speed_get() == TUSB_SPEED_HIGH ? config_hs : config_fs;
+}
+
+/* The HID report descriptor, read by the host after the configuration */
+uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
+{
+    (void)instance;
+    return hid_report;
 }
 
 uint8_t const *tud_descriptor_other_speed_configuration_cb(uint8_t index)
@@ -148,6 +164,7 @@ uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t langid)
         case STR_MANUFACTURER: strcpy(text, "esp32-mplayer"); break;
         case STR_PRODUCT:      strcpy(text, "ESP32 Media Player"); break;
         case STR_FUNCTION:     strcpy(text, "ESP32 Media Player Speaker"); break;
+        case STR_HID:          strcpy(text, "ESP32 Media Player Controls"); break;
         case STR_SERIAL: {
             uint8_t mac[6] = {0};
             esp_efuse_mac_get_default(mac);

@@ -4,7 +4,8 @@
  * The screen shows the volume as an arc around the rim (the PC's volume slider and the knob both move it),
  * "Muted" when the PC mutes, the sample rate, where the sound goes (DAC or Bluetooth) and the connection
  * state, plus a play/stop button while the PC streams. Playback runs in the audio task, so leaving the
- * screen does not stop the sound.
+ * screen does not stop the sound. It is opened from Settings (the chevron on the USB pill; Back returns
+ * there) or by the watcher below (Back goes Home).
  * Everything here runs in the LVGL task (timers and events); the USB and audio state is read through their
  * thread-safe getters and changed only through the audio engine's requests (audio_play_usb, audio_stop). */
 #include <string.h>
@@ -18,6 +19,7 @@
 #define REFRESH_MS 200   /* screen update and watcher period */
 
 static lv_obj_t *usb_scr;   /* to ignore stale delete events after reopening */
+static screen_id_t back_to = SCREEN_HOME;   /* where Back goes: Settings when opened from there, else Home */
 static lv_obj_t *volume_arc, *volume_label, *info_label, *status_label, *toggle, *toggle_label;
 static lv_timer_t *refresh_timer;
 
@@ -142,10 +144,16 @@ lv_obj_t *ui_usbaudio_create(void)
     lv_obj_add_event_cb(toggle, toggle_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_align(toggle, LV_ALIGN_CENTER, 0, 76);
 
-    ui_nav_add_back_button(scr);
+    ui_nav_add_back_button_to(scr, back_to);
     refresh_timer = lv_timer_create(refresh_cb, REFRESH_MS, NULL);
     refresh_cb(refresh_timer);
     return scr;
+}
+
+void ui_usbaudio_open(screen_id_t back)
+{
+    back_to = back;
+    ui_nav_open(SCREEN_USB_AUDIO);
 }
 
 /* ---------------------------------------------------------------- watcher */
@@ -160,7 +168,7 @@ static void watch_cb(lv_timer_t *t)
     unsigned id = audio_track(NULL, 0);
     if (id == shown_id) return;
     shown_id = id;
-    if (!usb_scr) ui_nav_open(SCREEN_USB_AUDIO);
+    if (!usb_scr) ui_usbaudio_open(SCREEN_HOME);
 }
 
 void ui_usbaudio_watch_init(void)

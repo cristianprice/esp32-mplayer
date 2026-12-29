@@ -1,5 +1,5 @@
-/* Settings screen: brightness (arc around the rim), power mode, USB sound card on/off, screen-off timeout
- * (roller) and SD card space.
+/* Settings screen: brightness (arc around the rim), power mode, USB sound card on/off (and the way to the USB
+ * audio screen), screen-off timeout (roller) and SD card space.
  * See ui_screens.h.
  *
  * Layout: inside the arc the items form one vertical stack. Only the top caption has a fixed position; every
@@ -54,13 +54,39 @@ static void power_cb(lv_event_t *e)
     lv_label_set_text_fmt(lv_event_get_user_data(e), "Power: %s", power_mode_name(m));
 }
 
-/* USB button tapped: switch the USB sound card on or off (saved). On, the PC sees a speaker on the USB-OTG
- * side of the cable (notch up); it costs some power, as the USB PHY stays on and light sleep is blocked. */
+/* "USB: On/Off" part of the USB pill tapped: switch the USB sound card on or off (saved). On, the PC sees a
+ * speaker on the USB-OTG side of the cable (notch up); it costs some power, as the USB PHY stays on and light
+ * sleep is blocked. */
 static void usb_cb(lv_event_t *e)
 {
     bool on = !usb_audio_enabled();
     if (usb_audio_set_enabled(on) != ESP_OK) on = usb_audio_enabled();
     lv_label_set_text(lv_event_get_user_data(e), on ? "USB: On" : "USB: Off");
+}
+
+/* Chevron part of the USB pill tapped: open the USB audio screen; its Back button comes back here */
+static void usb_open_cb(lv_event_t *e)
+{
+    ui_usbaudio_open(SCREEN_SETTINGS);
+}
+
+/* One half of the USB pill: a borderless button (the pill draws the outline) filling the pill's height */
+static lv_obj_t *usb_part(lv_obj_t *pill, int32_t width, lv_align_t align, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(pill);
+    lv_obj_set_size(b, width, lv_pct(100));
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    theme_button(b);
+    lv_obj_set_style_border_width(b, 0, 0);
+    lv_obj_set_style_border_width(b, 0, LV_STATE_FOCUSED);
+    lv_obj_set_style_border_width(b, 0, LV_STATE_PRESSED);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_align(b, align, 0, 0);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, text);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, l);
+    return b;
 }
 
 /* Builds the "SD: 1.2 GB free of 3.7 GB" line; shows "No SD card" if the card is not mounted.
@@ -123,19 +149,32 @@ lv_obj_t *ui_settings_create(void)
     lv_label_set_text_fmt(pwr_label, "Power: %s", power_mode_name(power_mode()));
     lv_obj_center(pwr_label);
     lv_obj_add_event_cb(pwr, power_cb, LV_EVENT_CLICKED, pwr_label);
-    /* Power and USB share one row, centred together: 150 + 6 + 96 px, so Power sits 51 px left of centre */
+    /* Power and USB share one row, centred together: 150 + 4 + 98 = 252 px, so Power sits 51 px left of centre.
+     * 252 px is the most this row can take: its end caps reach r 145 and the brightness knob reaches in to
+     * about r 147 (arc inner edge r 152, knob radius ~14 around r 161). */
     lv_obj_align_to(pwr, bright_label, LV_ALIGN_OUT_BOTTOM_MID, -51, 4);
 
-    /* USB sound card on/off (usb_audio.h). Touch-only, like Power. */
-    lv_obj_t *usb = lv_button_create(scr);
-    lv_obj_set_size(usb, 96, 32);
+    /* USB pill, split in two (touch-only, like Power). Inside its 2 px outline (94 px of content): the left
+     * 67 px "USB: On/Off" toggles the USB sound card (usb_audio.h), a 1 px divider, then the right 26 px
+     * chevron opens the USB audio screen. "USB: Off" is 59 px of text, 4 px clear on each side. */
+    lv_obj_t *usb = lv_obj_create(scr);
+    lv_obj_remove_style_all(usb);
+    lv_obj_set_size(usb, 98, 32);
     lv_obj_set_style_radius(usb, LV_RADIUS_CIRCLE, 0);
-    theme_button(usb);
-    lv_obj_t *usb_label = lv_label_create(usb);
-    lv_label_set_text(usb_label, usb_audio_enabled() ? "USB: On" : "USB: Off");
-    lv_obj_center(usb_label);
-    lv_obj_add_event_cb(usb, usb_cb, LV_EVENT_CLICKED, usb_label);
-    lv_obj_align_to(usb, pwr, LV_ALIGN_OUT_RIGHT_MID, 6, 0);
+    lv_obj_set_style_border_width(usb, 2, 0);
+    lv_obj_set_style_border_color(usb, THEME_DIM, 0);
+    lv_obj_set_scrollable(usb, false);
+    lv_obj_set_clickable(usb, false);   /* only the two parts react */
+    lv_obj_align_to(usb, pwr, LV_ALIGN_OUT_RIGHT_MID, 4, 0);
+    usb_part(usb, 67, LV_ALIGN_LEFT_MID, usb_audio_enabled() ? "USB: On" : "USB: Off", usb_cb);
+    usb_part(usb, 26, LV_ALIGN_RIGHT_MID, LV_SYMBOL_RIGHT, usb_open_cb);
+    lv_obj_t *divider = lv_obj_create(usb);
+    lv_obj_remove_style_all(divider);
+    lv_obj_set_size(divider, 1, 16);
+    lv_obj_set_style_bg_color(divider, THEME_DIM, 0);
+    lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
+    lv_obj_set_clickable(divider, false);
+    lv_obj_align(divider, LV_ALIGN_LEFT_MID, 67, 0);
 
     lv_obj_t *cap2 = lv_label_create(scr);
     lv_obj_set_style_text_color(cap2, THEME_DIM, 0);

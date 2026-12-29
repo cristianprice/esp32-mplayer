@@ -91,7 +91,9 @@ static size_t s_len, s_pos;             /* bytes in the window / scan position *
 static bool s_eof;
 
 static avi_info_t avi;                  /* AVI: header (streams, time bases, 'movi' range) */
-static long movi_end;                   /* AVI: file offset where the 'movi' list (the frames) ends */
+static long movi_end;                   /* AVI: file offset where the current 'movi' list (the frames) ends */
+static uint64_t riff_end;               /* AVI: end of the RIFF list holding it (an OpenDML 'AVIX' may follow) */
+static uint64_t avi_size;               /* AVI: file length */
 
 static mp4_file_t mp4;                  /* MP4: tracks found in 'moov' (mp4.io reads through fp) */
 static mp4_iter_t mp4_it;               /* MP4: video sample iterator; its table windows are in PSRAM */
@@ -268,19 +270,44 @@ static int mjpeg_next(size_t *len)
 static esp_err_t avi_open(void)
 {
     struct stat st;
-    if (fstat(fileno(fp), &st) != 0 || st.st_size < 0) return ESP_ERR_INVALID_SIZE;
-    avi_io_t io = {.read_at = file_read_at, .ctx = NULL, .size = (uint64_t)st.st_size};
+    if (fstat(fileno(fp), &st) != 0) return ESP_ERR_INVALID_SIZE;
+    /* This C library's off_t (and the long offsets used below) are 32-bit: files of 2-4 GB show a negative
+     * size and cannot be read past 2 GB. OpenDML files up to 2 GB play through all their 'AVIX' parts. */
+    if (st.st_size < 0 || (sizeof(off_t) < 8 && (uint64_t)st.st_size > INT32_MAX)) {
+        snprintf(err_text, sizeof(err_text), "Video files over 2 GB can't be played.\nSplit or re-encode it:\n"
+                 VIDEO_CONVERT_CMD);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    avi_size = (uint64_t)st.st_size;
+    avi_io_t io = {.read_at = file_read_at, .ctx = NULL, .size = avi_size};
     avi_err_t e = avi_parse(&avi, &io);
     if (e != AVI_OK) return e == AVI_ERR_IO ? ESP_FAIL : ESP_ERR_INVALID_RESPONSE;
     if (avi.frame_us) frame_us = avi.frame_us;
     movi_end = (long)avi.movi_end;
+    riff_end = avi.riff_end;
     return fseek(fp, (long)avi.movi_start, SEEK_SET) == 0 ? ESP_OK : ESP_FAIL;
 }
 
-/* Reads the next video chunk ('##dc', a compressed picture) into in_buf, skipping audio and other chunks.
- * Returns 1 with *len set (0 = empty chunk, meaning "repeat the previous picture"), 0 at the end, -1 on error.
- * Sets cur_pts from the video stream's time base (more exact than the rounded avih frame period). */
-static int avi_next(size_t *len)
+/* At the end of a 'movi' list: moves fp to the start of the next OpenDML 'AVIX' part's 'movi' (avi.c).
+ * False when there is none (the clip has ended) or it cannot be read. */
+static bool avi_next_part(void)
+{
+    avi_io_t io = {.read_at = file_read_at, .ctx = NULL, .size = avi_size};
+    avi_segment_t seg;
+    int r = avi_next_segment(&io, riff_end, &seg);
+    if (r < 0) ESP_LOGW(TAG, "cannot read the next AVI part at %" PRIu64, riff_end);
+    if (r <= 0) return false;
+    ESP_LOGI(TAG, "OpenDML: next part at %" PRIu64 " (%" PRIu64 " MB)", seg.movi_start, seg.movi_start >> 20);
+    movi_end = (long)seg.movi_end;
+    riff_end = seg.riff_end;
+    return fseek(fp, (long)seg.movi_start, SEEK_SET) == 0;
+}
+
+/* Reads the next video chunk ('##dc', a compressed picture) of the current 'movi' list into in_buf, skipping
+ * audio and other chunks. Returns 1 with *len set (0 = empty chunk, meaning "repeat the previous picture"),
+ * 0 at the end of the list, -1 on error. Sets cur_pts from the video stream's time base (more exact than the
+ * rounded avih frame period). */
+static int avi_next_in_movi(size_t *len)
 {
     uint8_t c[8];
     while (ftell(fp) + 8 <= movi_end) {
@@ -313,6 +340,17 @@ static int avi_next(size_t *len)
         fseek(fp, size + (size & 1), SEEK_CUR);
     }
     return 0;
+}
+
+/* Next picture of the clip: avi_next_in_movi(), going on into the next OpenDML part at the end of each 'movi'
+ * list. Same return values; 0 only at the end of the last part. */
+static int avi_next(size_t *len)
+{
+    for (;;) {
+        int r = avi_next_in_movi(len);
+        if (r != 0) return r;
+        if (!avi_next_part()) return 0;
+    }
 }
 
 /* ------------------------------------------------------------------ MP4 / MOV reader */

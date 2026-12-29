@@ -32,6 +32,8 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   thicker ring and a glow instead of a fill. Icon sources are `assets/icons/*.svg` (colours in `icons.tsv`);
   `tools/gen_icons.py` renders them into `src/ui/icons/` (46 px RGB565A8 C arrays in flash).
 - **Settings**: brightness arc, power mode, USB audio on/off, screen-off timeout, free/total space of the SD card.
+  The USB pill has two parts: **USB: On/Off** toggles the USB sound card, the **>** (chevron) on its right opens
+  the USB audio screen, whose Back button returns to Settings.
 - **Power saving**: dims after inactivity, then turns the screen off; the wake touch is swallowed.
 - **Power modes** (Settings, tap to cycle, saved): CPU speed scales with load and the chip light-sleeps when idle.
   - Auto: 80-320 MHz, light sleep allowed.
@@ -136,7 +138,12 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   peak marker, in red-orange to amber. It analyses the decoded audio (not the microphone) on its way to the
   output, so it works for files, radio and the alarm, on the DAC and on Bluetooth, and does not follow the
   volume knob; the bars are delayed by what is still queued in the DAC or Bluetooth buffer so they match what is
-  heard. Tap the centre disc to switch between the visualiser and the dimmed cover art; the choice is saved. The
+  heard. Tap the centre disc to switch between the visualiser and the dimmed cover art; the choice is saved. In
+  cover mode a dim "Tap for visualiser" line shows for 3 s (when the screen opens and after each switch), as
+  the radio and tracks without a cover leave the centre empty. The screens' text stays clear of the bars: the
+  titles sit inside the centre disc (Now Playing: two lines, cut with "..."; radio: the station name scrolls,
+  the song title takes two lines) and the headings in the bar-free gap at the top; the geometry is in
+  `src/ui/ui_viz.h`. The
   analysis (1024-point FFT, Hann window, 25 frames a second, own task at low priority, all buffers in PSRAM)
   only runs while the visualiser is on screen, the screen is on and audio plays. Every 5 s while it runs the log
   shows its cost: `viz: analysis N us avg, N us max (N frames); display refresh N us avg, N us max (N frames)`.

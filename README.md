@@ -90,11 +90,20 @@ the DAC also uses, so mic and DAC cannot run at the same time.
   Bluetooth; **Forget** also drops the remembered device. The status bar shows a Bluetooth icon while
   connected; tapping it opens the Bluetooth screen. While on, the Bluetooth stack holds about 54 KB of internal RAM;
   turn it off when not needed.
+- **Spectrum visualiser**: Now Playing and the radio player show 32 log-spaced frequency bands (40 Hz-16 kHz)
+  as radial bars around a centre disc, mirrored left and right with bass at the bottom, each with a falling
+  peak marker, in red-orange to amber. It analyses the decoded audio (not the microphone) on its way to the
+  output, so it works for files, radio and the alarm, on the DAC and on Bluetooth, and does not follow the
+  volume knob; the bars are delayed by what is still queued in the DAC or Bluetooth buffer so they match what is
+  heard. Tap the centre disc to switch between the visualiser and the dimmed cover art; the choice is saved. The
+  analysis (1024-point FFT, Hann window, 25 frames a second, own task at low priority, all buffers in PSRAM)
+  only runs while the visualiser is on screen, the screen is on and audio plays. Every 5 s while it runs the log
+  shows its cost: iz: analysis N us avg, N us max (N frames); display refresh N us avg, N us max (N frames).
 - **Haptics**: DRV2605L driver.
 
 ## Planned
 
-Video soundtrack, cover art from FLAC/M4A/OGG tags, spectrum visualiser, USB audio.
+Video soundtrack, cover art from FLAC/M4A/OGG tags, USB audio.
 
 ## Build and flash
 
@@ -116,6 +125,7 @@ Host tests for the platform-independent audio code:
 ```
 cc -Isrc/audio tests/id3_cover_test.c src/audio/id3_cover.c && ./a.out
 cc -Isrc/audio tests/pcm_test.c src/audio/pcm.c && ./a.out
+cc -Wall -Wextra -Werror -Isrc/audio tests/spectrum_test.c src/audio/spectrum.c -lm && ./a.out
 ```
 
 ## Source layout

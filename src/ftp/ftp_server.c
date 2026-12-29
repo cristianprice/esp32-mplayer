@@ -33,6 +33,7 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/idf_additions.h"
 #include "lwip/sockets.h"
 #include "ftp_server.h"
 #include "file_busy.h"
@@ -52,6 +53,9 @@ static const char *TAG = "ftp";
 #define DATA_TIMEOUT_S 15              /* waiting for the client to open/accept the data connection */
 #define RETRY_US      (300 * 1000)     /* reconcile() retry while a previous instance is still shutting down */
 #define PATH_MAX_LEN  256
+/* Task stacks live in PSRAM (xTaskCreateWithCaps): internal RAM is the scarce resource with radio + Bluetooth,
+ * and these tasks only use sockets and the SD card (never SPI flash or NVS, which need an internal stack). */
+#define STACK_CAPS    (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
 static volatile bool running;          /* server on/off, polled by all tasks */
 static int listen_fd = -1;
@@ -494,7 +498,7 @@ static void client_task(void *arg)
     heap_caps_free(c.buf);
     power_activity_hold(POWER_ACT_FTP, false);
     atomic_fetch_sub(&n_clients, 1);
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);   /* created WithCaps: frees the PSRAM stack */
 }
 
 /* Accepts new control connections until the server is stopped */
@@ -511,7 +515,8 @@ static void listener(void *arg)
             continue;
         }
         atomic_fetch_add(&n_clients, 1);
-        if (xTaskCreate(client_task, "ftp_client", 6144, (void *)(intptr_t)fd, TASK_PRIO, NULL) != pdPASS) {
+        if (xTaskCreateWithCaps(client_task, "ftp_client", 6144, (void *)(intptr_t)fd, TASK_PRIO, NULL, STACK_CAPS) !=
+            pdPASS) {
             atomic_fetch_sub(&n_clients, 1);
             close(fd);
         }
@@ -519,7 +524,7 @@ static void listener(void *arg)
     close(listen_fd);
     listen_fd = -1;
     listener_task = NULL;
-    vTaskDelete(NULL);
+    vTaskDeleteWithCaps(NULL);
 }
 
 /* ------------------------------------------------------------ public API */
@@ -540,7 +545,7 @@ esp_err_t ftp_start(void)
     }
     listen_fd = fd;
     running = true;
-    if (xTaskCreate(listener, "ftp_listen", 4096, NULL, TASK_PRIO, &listener_task) != pdPASS) {
+    if (xTaskCreateWithCaps(listener, "ftp_listen", 4096, NULL, TASK_PRIO, &listener_task, STACK_CAPS) != pdPASS) {
         running = false;
         listener_task = NULL;
         close(fd);

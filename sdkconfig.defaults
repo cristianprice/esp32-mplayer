@@ -28,6 +28,9 @@ CONFIG_ESP_WIFI_RX_BA_WIN=2
 # Out-of-order TCP segments kept per connection: the bounded value the board was tested with (the PSRAM default 0
 # means unlimited, which with so few RX buffers only adds risk).
 CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=4
+# mbedTLS (HTTPS radio, ~20 KB per connection: 16 KB input record buffer + contexts) allocates from PSRAM, not
+# internal RAM; with Bluetooth on, HTTPS otherwise brought internal free down to a 4.4 KB minimum.
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_FREERTOS_HZ=1000
 CONFIG_FATFS_LFN_HEAP=y
 CONFIG_FATFS_MAX_LFN=255
@@ -49,6 +52,9 @@ CONFIG_BTDM_CTRL_MODE_BR_EDR_ONLY=y
 CONFIG_BT_BLUEDROID_ENABLED=y
 CONFIG_BT_CLASSIC_ENABLED=y
 CONFIG_BT_A2DP_ENABLE=y
+# Bluedroid's control blocks (A2DP source and sink state ~11 KB, BTM, L2CAP, SDP, AVDTP, ...) are static arrays
+# in internal RAM by default; with dynamic allocation they come from osi_malloc, i.e. PSRAM first (option below).
+CONFIG_BT_BLE_DYNAMIC_ENV_MEMORY=y
 CONFIG_BT_BLE_ENABLED=n
 CONFIG_BT_AVRCP_CT_COVER_ART_ENABLED=n
 CONFIG_BT_ALLOCATION_FROM_SPIRAM_FIRST=y

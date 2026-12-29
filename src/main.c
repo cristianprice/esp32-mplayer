@@ -19,6 +19,7 @@
 #include "countdown.h"
 #include "power.h"
 #include "bt.h"
+#include "ftp_server.h"
 
 void app_main(void)
 {
@@ -45,6 +46,7 @@ void app_main(void)
     countdown_init();                                   /* timer engine, before the UI that uses it */
     ui_init();                                          /* needs display, touch and knob to exist */
     net_init();                                         /* after the UI so the status icon can show Wi-Fi state */
+    ftp_init();                                         /* after net: restores the saved FTP switch, follows Wi-Fi */
     bt_init();                                          /* after audio + settings; starts the speaker if it was left on */
     report_print_all();
 }

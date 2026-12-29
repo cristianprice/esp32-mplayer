@@ -12,6 +12,7 @@ typedef struct {
     uint32_t timer_s;            /* last countdown duration set on the timer screen, seconds */
     uint8_t power_mode;          /* power_mode_t (see power.h): 0 Auto, 1 Saver, 2 Performance */
     uint8_t bt_mode;             /* bt_mode_t (see bt.h): 0 off (default), 1 speaker */
+    uint8_t ftp_enabled;         /* FTP server wanted (1) or not (0, default); it runs only while Wi-Fi is up */
 } settings_t;
 
 /* Initialises NVS (erasing it if its format is outdated) and loads the saved values over the defaults. */
@@ -26,3 +27,4 @@ void settings_set_screen_timeout(uint16_t seconds);
 void settings_set_timer(uint32_t seconds);
 void settings_set_power_mode(uint8_t mode);
 void settings_set_bt_mode(uint8_t mode);
+void settings_set_ftp_enabled(uint8_t on);
